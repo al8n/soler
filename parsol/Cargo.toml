@@ -4,22 +4,21 @@ version.workspace = true
 edition.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
-description.workspace = true
+documentation = "https://docs.rs/parsol"
+description = "Solidity parser built on lexsol and tokora"
 license.workspace = true
 rust-version.workspace = true
-metadata.workspace = true
 
 [features]
 default = ["std", "evm"]
 alloc = ["lexsol/alloc"]
 std = ["lexsol/std"]
 
-yul = []
+yul = ["lexsol/yul"]
 evm = ["lexsol/evm"]
 
 [dependencies]
-lexsol.workspace = true
+lexsol = { workspace = true, features = ["solidity"] }
 
 [lints]
 workspace = true
