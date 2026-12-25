@@ -1,106 +1,64 @@
 #![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(docsrs, allow(unused_attributes))]
-#![allow(clippy::double_parens)]
 #![deny(missing_docs)]
 
+// Compatibility alias for heap-allocating code compiled without `std`.
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
+#[allow(unused_extern_crates)]
 extern crate alloc as std;
 
+// Explicit extern crate so `std::` paths resolve uniformly across tiers.
 #[cfg(feature = "std")]
+#[allow(unused_extern_crates)]
 extern crate std;
 
-/// Yul lexer
-pub mod yul;
+/// Re-export of `tokora`'s input layer so the workspace names it in one place.
+#[doc(hidden)]
+pub use tokora::next as tk;
 
-/// Solidity lexer
-pub mod sol;
+pub use state::{Language, State};
+pub use text::{CharUnit, SourceText};
 
-/// The error types for the lexer.
+/// Lexer mode state shared by Solidity and Yul.
+pub mod state;
+
+/// Source text traits implemented for supported backings.
+pub mod text;
+
+/// Lexing error types.
 pub mod error;
 
-/// Utility functions and types
-pub mod utils;
-
-/// The types used in the lexer.
+/// Shared literal and keyword types.
 pub mod types;
 
-mod string_lexer;
+/// Yul lexers and tokens.
+#[cfg(feature = "yul")]
+#[cfg_attr(docsrs, doc(cfg(feature = "yul")))]
+pub mod yul;
 
-mod handlers;
+/// Solidity lexers and tokens.
+#[cfg(feature = "solidity")]
+#[cfg_attr(docsrs, doc(cfg(feature = "solidity")))]
+pub mod sol;
 
-use sealed::{SourceBridge, TokenBridge};
+/// Mode-switching syntactic lexer for Solidity with inline Yul `assembly` blocks.
+#[cfg(all(feature = "solidity", feature = "yul"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "solidity", feature = "yul"))))]
+pub mod syntactic;
 
+/// Mode-switching lossless lexer for Solidity with inline Yul `assembly` blocks.
+#[cfg(all(feature = "solidity", feature = "yul"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "solidity", feature = "yul"))))]
+pub mod lossless;
+
+/// Language metadata used to format lexical diagnostics.
 #[doc(hidden)]
 pub trait Lxr: sealed::Sealed {}
 
-mod sealed {
-  pub trait TokenBridge<'inp>: tokit::Token<'inp> {
-    type Logos: tokit::logos::Logos<'inp> + ?Sized;
-
-    fn kind(logos: &Self::Logos) -> Self::Kind;
-  }
-
-  pub trait SourceBridge<'inp>: tokit::Source<usize> {
-    type Logos: tokit::logos::Source + ?Sized;
-
-    fn to_logos_source(&'inp self) -> &'inp Self::Logos;
-  }
-
-  impl<'inp> SourceBridge<'inp> for str {
-    type Logos = str;
-
-    #[cfg_attr(not(tarpaulin), inline(always))]
-    fn to_logos_source(&'inp self) -> &'inp Self::Logos {
-      self
-    }
-  }
-
-  impl<'inp> SourceBridge<'inp> for [u8] {
-    type Logos = [u8];
-
-    #[cfg_attr(not(tarpaulin), inline(always))]
-    fn to_logos_source(&'inp self) -> &'inp Self::Logos {
-      self
-    }
-  }
-
-  #[cfg(feature = "bytes")]
-  const _: () = {
-    impl<'inp> SourceBridge<'inp> for bytes::Bytes {
-      type Logos = [u8];
-
-      #[cfg_attr(not(tarpaulin), inline(always))]
-      fn to_logos_source(&'inp self) -> &'inp Self::Logos {
-        self.as_ref()
-      }
-    }
-  };
-
-  #[cfg(feature = "hipstr")]
-  const _: () = {
-    use hipstr::{HipByt, HipStr};
-
-    impl<'inp> SourceBridge<'inp> for HipStr<'inp> {
-      type Logos = HipStr<'inp>;
-
-      #[cfg_attr(not(tarpaulin), inline(always))]
-      fn to_logos_source(&'inp self) -> &'inp Self::Logos {
-        self
-      }
-    }
-
-    impl<'inp> SourceBridge<'inp> for HipByt<'inp> {
-      type Logos = HipByt<'inp>;
-
-      #[cfg_attr(not(tarpaulin), inline(always))]
-      fn to_logos_source(&'inp self) -> &'inp Self::Logos {
-        self
-      }
-    }
-  };
-
+pub(crate) mod sealed {
   pub trait Sealed: core::fmt::Display + core::fmt::Debug + Copy + 'static {
     const INIT: Self;
     const NAME: &'static str;

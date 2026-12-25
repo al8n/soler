@@ -1,25 +1,57 @@
 use core::marker::PhantomData;
 
 use derive_more::Display;
-use tokit::{Lexer, logos};
-
-use super::TokenBridge;
 
 pub use types::*;
 
-/// The lossless lexer for Yul
+/// Lossless Yul lexer (preserves all whitespace and comments).
 pub mod lossless;
-/// The syntactic lexer for Yul
+/// Syntactic Yul lexer (skips whitespace and comments).
 pub mod syntactic;
 
 mod types;
 
-mod handlers;
-
-/// The Yul language
-#[derive(Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// The Yul language marker.
+#[derive(Display)]
 #[display("yul")]
-pub struct Yul<Kind>(PhantomData<Kind>);
+pub struct Yul<Kind = ()>(PhantomData<Kind>);
+
+impl<Kind> Clone for Yul<Kind> {
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  fn clone(&self) -> Self {
+    *self
+  }
+}
+
+impl<Kind> Copy for Yul<Kind> {}
+
+impl<Kind> PartialEq for Yul<Kind> {
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  fn eq(&self, _: &Self) -> bool {
+    true
+  }
+}
+
+impl<Kind> Eq for Yul<Kind> {}
+
+impl<Kind> PartialOrd for Yul<Kind> {
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl<Kind> Ord for Yul<Kind> {
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  fn cmp(&self, _: &Self) -> core::cmp::Ordering {
+    core::cmp::Ordering::Equal
+  }
+}
+
+impl<Kind> core::hash::Hash for Yul<Kind> {
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  fn hash<H: core::hash::Hasher>(&self, _: &mut H) {}
+}
 
 impl<Kind> Default for Yul<Kind> {
   #[cfg_attr(not(tarpaulin), inline(always))]
@@ -29,7 +61,7 @@ impl<Kind> Default for Yul<Kind> {
 }
 
 impl<Kind> Yul<Kind> {
-  /// Creates a new Yul language instance
+  /// Creates a new Yul language marker.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn new() -> Self {
     Self(PhantomData)
@@ -39,54 +71,15 @@ impl<Kind> Yul<Kind> {
 impl<Kind> core::fmt::Debug for Yul<Kind> {
   #[cfg_attr(not(tarpaulin), inline(always))]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "Yul")
+    f.write_str("Yul")
   }
 }
 
-/// The lexer for Yul
-pub struct Lexyul<'inp, S, T: TokenBridge<'inp>> {
-  input: &'inp S,
-  inner: logos::Lexer<'inp, T::Logos>,
-}
-
-impl<'inp, S, T> Clone for Lexyul<'inp, S, T>
-where
-  T: TokenBridge<'inp>,
-  logos::Lexer<'inp, T::Logos>: Clone,
-{
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn clone(&self) -> Self {
-    Self {
-      input: self.input,
-      inner: self.inner.clone(),
-    }
-  }
-}
-
-impl<'inp, S, T> Iterator for Lexyul<'inp, S, T>
-where
-  Self: tokit::Lexer<'inp, Token = T>,
-  T: TokenBridge<'inp>,
-{
-  type Item = Result<T, <T as tokit::Token<'inp>>::Error>;
-
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn next(&mut self) -> Option<Self::Item> {
-    self.lex()
-  }
-}
-
-impl<'inp, S, T> Iterator for &mut Lexyul<'inp, S, T>
-where
-  Self: tokit::Lexer<'inp, Token = T>,
-  T: TokenBridge<'inp>,
-{
-  type Item = Result<T, <T as tokit::Token<'inp>>::Error>;
-
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn next(&mut self) -> Option<Self::Item> {
-    self.lex()
-  }
+impl<Kind: 'static> crate::sealed::Sealed for Yul<Kind> {
+  const INIT: Self = Self::new();
+  const NAME: &'static str = "yul";
+  const DECIMAL_NUMBER_PATTERN: &'static str = r"0|[1-9][0-9]*";
+  const HEX_NUMBER_PATTERN: &'static str = r"0x[0-9a-fA-F]+";
 }
 
 macro_rules! syntax_kind {
@@ -115,172 +108,101 @@ macro_rules! syntax_kind {
         )*
 
         // ========= Punctuation =========
-        /// Yul left brace '{'
+        /// Yul left brace `{`.
         LBrace,
-        /// Yul right brace '}'
+        /// Yul right brace `}`.
         RBrace,
-        /// Yul left parenthesis '('
+        /// Yul left parenthesis `(`.
         LParen,
-        /// Yul right parenthesis ')'
+        /// Yul right parenthesis `)`.
         RParen,
-        /// Yul comma ','
+        /// Yul comma `,`.
         Comma,
-        /// Yul dot '.'
+        /// Yul dot `.`.
         Dot,
 
         // ========= Operators =========
-        /// Yul assignment operator ':='
+        /// Yul assignment operator `:=`.
         ColonAssign,
-        /// Yul thin arrow '->'
+        /// Yul thin arrow `->`.
         ThinArrow,
 
         // ========= Keywords =========
-        /// Yul keyword 'function'
+        /// Yul keyword `function`.
         function_KW,
-        /// Yul keyword 'switch'
+        /// Yul keyword `switch`.
         switch_KW,
-        /// Yul keyword 'case'
+        /// Yul keyword `case`.
         case_KW,
-        /// Yul keyword 'default'
+        /// Yul keyword `default`.
         default_KW,
-        /// Yul keyword 'for'
+        /// Yul keyword `for`.
         for_KW,
-        /// Yul keyword 'if'
+        /// Yul keyword `if`.
         if_KW,
-        /// Yul keyword 'let'
+        /// Yul keyword `let`.
         let_KW,
-        /// Yul keyword 'break'
+        /// Yul keyword `break`.
         break_KW,
-        /// Yul keyword 'continue'
+        /// Yul keyword `continue`.
         continue_KW,
-        /// Yul keyword 'leave'
+        /// Yul keyword `leave`.
         leave_KW,
 
-        /// Yul switch case keyword, either 'case' or 'default'
+        /// Yul switch case keyword, either `case` or `default`.
         SwitchCaseKeyword,
 
         // ========= Nodes =========
-        /// Statement
-        ///
-        /// Spec: [Yul Statement](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulStatement)
+        /// Yul statement.
         Statement,
-
-        /// Block
-        ///
-        /// Spec: [Yul Block](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulBlock)
+        /// Yul block.
         Block,
-
-        /// Single variable declaration
-        ///
-        /// Spec: [Yul Single Variable Declaration](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulVariableDeclaration)
+        /// Single variable declaration.
         SingleVariableDeclaration,
-
-        /// Multiple variables declaration
-        ///
-        /// Spec: [Yul Multiple Variables Declaration](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulVariableDeclaration)
+        /// Multiple variables declaration.
         MultipleVariablesDeclaration,
-
-        /// Variable Declaration
-        ///
-        /// Spec: [Yul variable Declaration](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulVariableDeclaration)
+        /// Variable declaration.
         VariableDeclaration,
-
-        /// Single target assignment
-        ///
-        /// Spec: [Yul Single Target Assignment](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulAssignment)
+        /// Single target assignment.
         SingleTargetAssignment,
-
-        /// Multiple targets assignment
-        ///
-        /// Spec: [Yul Multiple Target Assignment](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulAssignment)
+        /// Multiple targets assignment.
         MultipleTargetsAssignment,
-
-        /// Assignment
-        ///
-        /// Spec: [Yul Assignment](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulAssignment)
+        /// Assignment.
         Assignment,
-
-        /// If statement
-        ///
-        /// Spec: [Yul If Statement](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulIfStatement)
+        /// If statement.
         IfStatement,
-
-        /// For Statement
-        ///
-        /// Spec: [Yul For Statement](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulForStatement)
+        /// For statement.
         ForStatement,
-
-        /// Switch Statement
-        ///
-        /// Spec: [Yul Switch Statements](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulSwitchStatement)
+        /// Switch statement.
         SwitchStatement,
-
-        /// Function definition
-        ///
-        /// Spec: [Yul Function Definition](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulFunctionDefinition)
+        /// Function definition.
         FunctionDefinition,
-
-        /// Path segment
+        /// Path segment.
         PathSegment,
-
-        /// Path
-        ///
-        /// Spec: [Yul Path](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulPath)
+        /// Path.
         Path,
-
-        /// The name of a function call
-        ///
-        /// Spec: [Yul Function Call Name](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulFunctionCall)
+        /// Function call name.
         FunctionName,
-
-        /// Function call
-        ///
-        /// Spec: [Yul Function Call](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulFunctionCall)
+        /// Function call.
         FunctionCall,
-
-        /// Boolean literal
-        ///
-        /// Spec: [Yul boolean literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulBoolean)
+        /// Boolean literal.
         LitBool,
-
-        /// Decimal literal
-        ///
-        /// Spec: [Yul decimal literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulDecimalNumber)
+        /// Decimal literal.
         LitDecimal,
-
-        /// Hexadecimal literal
-        ///
-        /// Spec: [Yul hexadecimal literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulHexNumber)
+        /// Hexadecimal literal.
         LitHexadecimal,
-
-        /// String literal
-        ///
-        /// Spec: [Yul string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulStringLiteral)
+        /// String literal.
         LitString,
-
-        /// Hex string literal
-        ///
-        /// Spec: [Yul hex string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.HexString)
+        /// Hex string literal.
         LitHexString,
-
-        /// Literal
-        ///
-        /// Spec: [Yul Literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulLiteral)
+        /// Literal.
         Lit,
-
-        /// Expression
-        ///
-        /// Spec: [Yul Expression](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulExpression)
+        /// Expression.
         Expression,
-
-        /// Identifier
-        ///
-        /// Spec: [Yul identifier](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulIdentifier)
+        /// Identifier.
         Identifier,
 
-        /// EVM builtin function name
-        ///
-        /// Spec: [Yul EVM Builtin Function](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulEvmBuiltin)
+        /// Sentinel discriminant for EVM built-in functions.
         #[cfg(feature = "evm")]
         #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]
         #[doc(hidden)]
@@ -289,9 +211,7 @@ macro_rules! syntax_kind {
 
         $(
           $(
-            #[doc = "EVM builtin function `" $evm "`"]
-            ///
-            /// Spec: [Yul EVM Builtin Function](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulEvmBuiltin)
+            #[doc = "EVM built-in function `" $evm "`."]
             #[cfg(feature = "evm")]
             #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]
             [< $evm:snake _EVM >],
@@ -300,7 +220,65 @@ macro_rules! syntax_kind {
       }
 
       impl $kind {
-        /// Returns the syntax kinds of all EVM builtin functions
+        /// Converts a raw `u16` discriminant back into a syntax kind without `unsafe`.
+        #[cfg_attr(not(tarpaulin), inline)]
+        pub const fn from_raw(raw: u16) -> Option<Self> {
+          match raw {
+            $( x if x == Self::$name as u16 => Some(Self::$name), )*
+            x if x == Self::LBrace as u16 => Some(Self::LBrace),
+            x if x == Self::RBrace as u16 => Some(Self::RBrace),
+            x if x == Self::LParen as u16 => Some(Self::LParen),
+            x if x == Self::RParen as u16 => Some(Self::RParen),
+            x if x == Self::Comma as u16 => Some(Self::Comma),
+            x if x == Self::Dot as u16 => Some(Self::Dot),
+            x if x == Self::ColonAssign as u16 => Some(Self::ColonAssign),
+            x if x == Self::ThinArrow as u16 => Some(Self::ThinArrow),
+            x if x == Self::function_KW as u16 => Some(Self::function_KW),
+            x if x == Self::switch_KW as u16 => Some(Self::switch_KW),
+            x if x == Self::case_KW as u16 => Some(Self::case_KW),
+            x if x == Self::default_KW as u16 => Some(Self::default_KW),
+            x if x == Self::for_KW as u16 => Some(Self::for_KW),
+            x if x == Self::if_KW as u16 => Some(Self::if_KW),
+            x if x == Self::let_KW as u16 => Some(Self::let_KW),
+            x if x == Self::break_KW as u16 => Some(Self::break_KW),
+            x if x == Self::continue_KW as u16 => Some(Self::continue_KW),
+            x if x == Self::leave_KW as u16 => Some(Self::leave_KW),
+            x if x == Self::SwitchCaseKeyword as u16 => Some(Self::SwitchCaseKeyword),
+            x if x == Self::Statement as u16 => Some(Self::Statement),
+            x if x == Self::Block as u16 => Some(Self::Block),
+            x if x == Self::SingleVariableDeclaration as u16 => Some(Self::SingleVariableDeclaration),
+            x if x == Self::MultipleVariablesDeclaration as u16 => Some(Self::MultipleVariablesDeclaration),
+            x if x == Self::VariableDeclaration as u16 => Some(Self::VariableDeclaration),
+            x if x == Self::SingleTargetAssignment as u16 => Some(Self::SingleTargetAssignment),
+            x if x == Self::MultipleTargetsAssignment as u16 => Some(Self::MultipleTargetsAssignment),
+            x if x == Self::Assignment as u16 => Some(Self::Assignment),
+            x if x == Self::IfStatement as u16 => Some(Self::IfStatement),
+            x if x == Self::ForStatement as u16 => Some(Self::ForStatement),
+            x if x == Self::SwitchStatement as u16 => Some(Self::SwitchStatement),
+            x if x == Self::FunctionDefinition as u16 => Some(Self::FunctionDefinition),
+            x if x == Self::PathSegment as u16 => Some(Self::PathSegment),
+            x if x == Self::Path as u16 => Some(Self::Path),
+            x if x == Self::FunctionName as u16 => Some(Self::FunctionName),
+            x if x == Self::FunctionCall as u16 => Some(Self::FunctionCall),
+            x if x == Self::LitBool as u16 => Some(Self::LitBool),
+            x if x == Self::LitDecimal as u16 => Some(Self::LitDecimal),
+            x if x == Self::LitHexadecimal as u16 => Some(Self::LitHexadecimal),
+            x if x == Self::LitString as u16 => Some(Self::LitString),
+            x if x == Self::LitHexString as u16 => Some(Self::LitHexString),
+            x if x == Self::Lit as u16 => Some(Self::Lit),
+            x if x == Self::Expression as u16 => Some(Self::Expression),
+            x if x == Self::Identifier as u16 => Some(Self::Identifier),
+            $(
+              $(
+                #[cfg(feature = "evm")]
+                x if x == Self::[< $evm:snake _EVM >] as u16 => Some(Self::[< $evm:snake _EVM >]),
+              )*
+            )?
+            _ => None,
+          }
+        }
+
+        /// Returns the syntax kinds of all EVM built-in functions.
         #[cfg(feature = "evm")]
         #[cfg_attr(not(tarpaulin), inline(always))]
         #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]
@@ -314,7 +292,7 @@ macro_rules! syntax_kind {
           ]
         }
 
-        /// Returns `true` if the syntax kind is an EVM builtin function
+        /// Returns `true` if the syntax kind is an EVM built-in function.
         #[cfg(feature = "evm")]
         #[cfg_attr(not(tarpaulin), inline(always))]
         #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]

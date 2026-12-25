@@ -1,22 +1,22 @@
 use derive_more::{Display, From, IsVariant, TryUnwrap, Unwrap};
-use tokit::types::{LitFalse, LitTrue};
+use tokora::types::{LitFalse, LitTrue};
 
 use crate::types::{
   LitBool, LitDecimal, LitHexStr, LitHexadecimal, LitNumber, LitRegularStr, LitStrDelimiterKind,
 };
 
-/// The kind of string literal of Yul
+/// The kind of a Yul string literal.
 #[derive(Debug, Display, Copy, Clone, PartialEq, Eq, Hash, IsVariant)]
 pub enum LitStrKind {
-  /// Non-empty string literal
+  /// Regular non-empty string literal.
   #[display("string")]
   Regular,
-  /// Hex string literal
+  /// Hex string literal.
   #[display("hex string")]
   Hex,
 }
 
-/// The string literal of Yul
+/// A Yul string literal.
 ///
 /// Spec:
 /// - [Yul string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulStringLiteral)
@@ -26,48 +26,48 @@ pub enum LitStrKind {
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum LitStr<S = (), Lang: ?Sized = ()> {
-  /// Non-empty string literal
+  /// Regular non-empty string literal.
   Regular(LitRegularStr<S, Lang>),
-  /// Hex string literal
+  /// Hex string literal.
   Hex(LitHexStr<S, Lang>),
 }
 
-impl core::fmt::Display for LitStr {
+impl<S, Lang: ?Sized> core::fmt::Display for LitStr<S, Lang> {
   #[cfg_attr(not(tarpaulin), inline(always))]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     match (self.kind(), self.delimiter_kind()) {
       (LitStrKind::Regular, LitStrDelimiterKind::Single) => {
-        write!(f, "single-quoted string literal")
+        f.write_str("single-quoted string literal")
       }
       (LitStrKind::Regular, LitStrDelimiterKind::Double) => {
-        write!(f, "double-quoted string literal")
+        f.write_str("double-quoted string literal")
       }
       (LitStrKind::Hex, LitStrDelimiterKind::Single) => {
-        write!(f, "single-quoted hex string literal")
+        f.write_str("single-quoted hex string literal")
       }
       (LitStrKind::Hex, LitStrDelimiterKind::Double) => {
-        write!(f, "double-quoted hex string literal")
+        f.write_str("double-quoted hex string literal")
       }
     }
   }
 }
 
-impl<S> From<LitStr<S>> for LitStrKind {
+impl<S, Lang: ?Sized> From<LitStr<S, Lang>> for LitStrKind {
   #[inline]
-  fn from(str: LitStr<S>) -> Self {
-    str.kind()
+  fn from(s: LitStr<S, Lang>) -> Self {
+    s.kind()
   }
 }
 
-impl<S> From<&LitStr<S>> for LitStrKind {
+impl<S, Lang: ?Sized> From<&LitStr<S, Lang>> for LitStrKind {
   #[inline]
-  fn from(str: &LitStr<S>) -> Self {
-    str.kind()
+  fn from(s: &LitStr<S, Lang>) -> Self {
+    s.kind()
   }
 }
 
-impl<S> LitStr<S> {
-  /// Returns the delimiter kind of the string literal
+impl<S, Lang: ?Sized> LitStr<S, Lang> {
+  /// Returns the quote delimiter kind.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn delimiter_kind(&self) -> LitStrDelimiterKind {
     match self {
@@ -76,7 +76,7 @@ impl<S> LitStr<S> {
     }
   }
 
-  /// Returns the kind of the string literal
+  /// Returns the kind of the string literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn kind(&self) -> LitStrKind {
     match self {
@@ -85,16 +85,25 @@ impl<S> LitStr<S> {
     }
   }
 
-  /// Returns the unit literal of this string literal
+  /// Returns a reference to the inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn unit(&self) -> LitStr<()> {
+  pub const fn source_ref(&self) -> &S {
+    match self {
+      Self::Regular(non_empty) => non_empty.source_ref(),
+      Self::Hex(hex) => hex.source_ref(),
+    }
+  }
+
+  /// Returns a payload-free copy of this string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn unit(&self) -> LitStr<(), Lang> {
     match self {
       Self::Regular(non_empty) => LitStr::Regular(non_empty.unit()),
       Self::Hex(hex) => LitStr::Hex(hex.unit()),
     }
   }
 
-  /// Returns the inner source of the string literal
+  /// Consumes the literal and returns its inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_data(self) -> S {
     match self {
@@ -103,9 +112,9 @@ impl<S> LitStr<S> {
     }
   }
 
-  /// Maps the inner type to another type
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub fn map<F, U>(self, f: F) -> LitStr<U>
+  pub fn map<F, U>(self, f: F) -> LitStr<U, Lang>
   where
     F: FnOnce(S) -> U,
   {
@@ -116,7 +125,7 @@ impl<S> LitStr<S> {
   }
 }
 
-/// The literal of Yul
+/// A Yul literal.
 ///
 /// Spec: [Yul literals](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulLiteral)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, IsVariant, Unwrap, TryUnwrap)]
@@ -124,17 +133,17 @@ impl<S> LitStr<S> {
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum Lit<S = (), Lang: ?Sized = ()> {
-  /// The boolean literal
+  /// Boolean literal (`true` or `false`).
   Boolean(LitBool<S, Lang>),
-  /// The string literal
+  /// String literal (`"..."`, `'...'`, `hex"..."`, or `hex'...'`).
   String(LitStr<S, Lang>),
-  /// The number literal
+  /// Number literal (decimal or hexadecimal).
   Number(LitNumber<S, Lang>),
 }
 
-impl core::fmt::Display for Lit {
+impl<S, Lang: ?Sized> core::fmt::Display for Lit<S, Lang> {
   #[cfg_attr(not(tarpaulin), inline(always))]
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     match self {
       Self::Boolean(b) => b.fmt(f),
       Self::String(s) => s.fmt(f),
@@ -143,64 +152,103 @@ impl core::fmt::Display for Lit {
   }
 }
 
-impl<S> From<LitRegularStr<S>> for Lit<S> {
+impl<S, Lang: ?Sized> From<LitBool<S, Lang>> for Lit<S, Lang> {
   #[inline]
-  fn from(lit: LitRegularStr<S>) -> Self {
+  fn from(lit: LitBool<S, Lang>) -> Self {
+    Self::Boolean(lit)
+  }
+}
+
+impl<S, Lang: ?Sized> From<LitNumber<S, Lang>> for Lit<S, Lang> {
+  #[inline]
+  fn from(lit: LitNumber<S, Lang>) -> Self {
+    Self::Number(lit)
+  }
+}
+
+impl<S, Lang: ?Sized> From<LitStr<S, Lang>> for Lit<S, Lang> {
+  #[inline]
+  fn from(lit: LitStr<S, Lang>) -> Self {
+    Self::String(lit)
+  }
+}
+
+impl<S, Lang: ?Sized> From<LitRegularStr<S, Lang>> for Lit<S, Lang> {
+  #[inline]
+  fn from(lit: LitRegularStr<S, Lang>) -> Self {
     Self::String(lit.into())
   }
 }
 
-impl<S> From<LitHexStr<S>> for Lit<S> {
+impl<S, Lang: ?Sized> From<LitHexStr<S, Lang>> for Lit<S, Lang> {
   #[inline]
-  fn from(lit: LitHexStr<S>) -> Self {
+  fn from(lit: LitHexStr<S, Lang>) -> Self {
     Self::String(lit.into())
   }
 }
 
-impl<S> Lit<S> {
-  #[inline]
-  pub(super) const fn lit_true(s: S) -> Self {
-    Self::Boolean(LitBool::True(LitTrue::with_data((), s)))
+impl<S, Lang: ?Sized> Lit<S, Lang> {
+  /// Creates a `true` literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_true(s: S) -> Self {
+    Self::Boolean(LitBool::True(LitTrue::new((), s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_false(s: S) -> Self {
-    Self::Boolean(LitBool::False(LitFalse::with_data((), s)))
+  /// Creates a `false` literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_false(s: S) -> Self {
+    Self::Boolean(LitBool::False(LitFalse::new((), s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_decimal(s: S) -> Self {
+  /// Creates a decimal number literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_decimal(s: S) -> Self {
     Self::Number(LitNumber::Decimal(LitDecimal::new(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_hexadecimal(s: S) -> Self {
+  /// Creates a hexadecimal number literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_hexadecimal(s: S) -> Self {
     Self::Number(LitNumber::Hexadecimal(LitHexadecimal::new(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_single_quoted_regular_string(s: S) -> Self {
+  /// Creates a single-quoted regular string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_single_quoted_regular_string(s: S) -> Self {
     Self::String(LitStr::Regular(LitRegularStr::single(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_double_quoted_regular_string(s: S) -> Self {
+  /// Creates a double-quoted regular string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_double_quoted_regular_string(s: S) -> Self {
     Self::String(LitStr::Regular(LitRegularStr::double(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_single_quoted_hex_string(s: S) -> Self {
+  /// Creates a single-quoted hex string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_single_quoted_hex_string(s: S) -> Self {
     Self::String(LitStr::Hex(LitHexStr::single(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_double_quoted_hex_string(s: S) -> Self {
+  /// Creates a double-quoted hex string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_double_quoted_hex_string(s: S) -> Self {
     Self::String(LitStr::Hex(LitHexStr::double(s)))
   }
 
-  /// Maps the inner type to another type
+  /// Returns a reference to the inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub fn map<F, U>(self, f: F) -> Lit<U>
+  pub const fn source_ref(&self) -> &S {
+    match self {
+      Self::Boolean(b) => b.source_ref(),
+      Self::String(s) => s.source_ref(),
+      Self::Number(n) => n.source_ref(),
+    }
+  }
+
+  /// Maps the inner source slice to another value.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub fn map<F, U>(self, f: F) -> Lit<U, Lang>
   where
     F: FnOnce(S) -> U,
   {
@@ -211,7 +259,7 @@ impl<S> Lit<S> {
     }
   }
 
-  /// Consumes the literal and returns the inner.
+  /// Consumes the literal and returns its inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_data(self) -> S {
     match self {
@@ -221,9 +269,9 @@ impl<S> Lit<S> {
     }
   }
 
-  /// Returns the unit literal of this literal
+  /// Returns a payload-free copy of this literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn unit(&self) -> Lit<()> {
+  pub const fn unit(&self) -> Lit<(), Lang> {
     match self {
       Self::Boolean(b) => Lit::Boolean(b.unit()),
       Self::String(s) => Lit::String(s.unit()),
@@ -241,7 +289,7 @@ mod evm {
   macro_rules! builtin {
     ($($name:literal),+$(,)?) => {
       paste::paste! {
-        /// The built-in functions of Yul
+        /// EVM built-in functions recognized by Yul.
         ///
         /// Spec: [Yul built-in functions](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulEVMBuiltin)
         #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, derive_more::IsVariant)]
@@ -250,7 +298,7 @@ mod evm {
         #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]
         pub enum EvmBuiltinFunction<S = ()> {
           $(
-            #[doc = "'" $name "'"]
+            #[doc = "`" $name "`"]
             [<$name:camel>](S),
           )+
         }
@@ -264,32 +312,29 @@ mod evm {
 
         impl EvmBuiltinFunction {
           $(
-            #[doc = "Constant for the built-in function '" $name "'"]
-            pub const [<$name: upper>]: Self = Self::[<$name: camel>](());
+            #[doc = "Unit constant for the built-in function `" $name "`."]
+            pub const [<$name:upper>]: Self = Self::[<$name:camel>](());
           )+
         }
 
         impl<S> EvmBuiltinFunction<S> {
-          /// Returns the string representation of the built-in function
+          /// Returns the canonical name of the built-in function.
           #[cfg_attr(not(tarpaulin), inline(always))]
           pub const fn as_str(&self) -> &'static str {
             match self {
               $(
-                Self::[<$name:camel>](_) => stringify!($name),
+                Self::[<$name:camel>](_) => $name,
               )+
             }
           }
 
-          /// Returns `true` if the given string is a built-in function
+          /// Returns `true` if `s` is an EVM built-in function name.
           #[cfg_attr(not(tarpaulin), inline(always))]
           pub fn is_builtin(s: &str) -> bool {
-            match s {
-              $($name => true,)+
-              _ => false,
-            }
+            EvmBuiltinFunction::from_bytes(s.as_bytes()).is_some()
           }
 
-          /// Maps the inner type to another type
+          /// Maps the inner source slice to another value.
           #[cfg_attr(not(tarpaulin), inline(always))]
           pub fn map<U, F>(self, f: F) -> EvmBuiltinFunction<U>
           where
@@ -302,7 +347,7 @@ mod evm {
             }
           }
 
-          /// Returns the unit literal of this built-in function
+          /// Returns a payload-free copy of this built-in function.
           #[cfg_attr(not(tarpaulin), inline(always))]
           pub const fn unit(&self) -> EvmBuiltinFunction<()> {
             match self {
@@ -312,7 +357,7 @@ mod evm {
             }
           }
 
-          /// Consumes the built-in function and returns the inner.
+          /// Consumes the built-in function and returns its inner source slice.
           #[cfg_attr(not(tarpaulin), inline(always))]
           pub fn into_inner(self) -> S {
             match self {
@@ -322,7 +367,7 @@ mod evm {
             }
           }
 
-          /// Returns a reference to the inner.
+          /// Returns a reference to the inner source slice.
           #[cfg_attr(not(tarpaulin), inline(always))]
           pub const fn as_inner(&self) -> &S {
             match self {
@@ -332,7 +377,7 @@ mod evm {
             }
           }
 
-          /// Returns a mutable reference to the inner.
+          /// Returns a mutable reference to the inner source slice.
           #[cfg_attr(not(tarpaulin), inline(always))]
           pub const fn as_inner_mut(&mut self) -> &mut S {
             match self {
@@ -340,13 +385,6 @@ mod evm {
                 Self::[<$name:camel>](s) => s,
               )+
             }
-          }
-        }
-
-        impl<S> tokit::utils::cmp::Equivalent<EvmBuiltinFunction<S>> for str {
-          #[cfg_attr(not(tarpaulin), inline(always))]
-          fn equivalent(&self, other: &EvmBuiltinFunction<S>) -> bool {
-            other.as_str().equivalent(self)
           }
         }
       }
@@ -435,4 +473,130 @@ mod evm {
     "basefee",
     "blobbasefee",
   );
+
+  impl EvmBuiltinFunction {
+    /// Matches an ASCII byte slice to its unit [`EvmBuiltinFunction`], if any.
+    #[cfg_attr(not(tarpaulin), inline(always))]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+      Some(match bytes.len() {
+        2 => match bytes {
+          b"lt" => Self::LT,
+          b"gt" => Self::GT,
+          b"eq" => Self::EQ,
+          b"or" => Self::OR,
+          _ => return None,
+        },
+        3 => match bytes {
+          b"add" => Self::ADD,
+          b"sub" => Self::SUB,
+          b"mul" => Self::MUL,
+          b"div" => Self::DIV,
+          b"mod" => Self::MOD,
+          b"exp" => Self::EXP,
+          b"not" => Self::NOT,
+          b"slt" => Self::SLT,
+          b"sgt" => Self::SGT,
+          b"and" => Self::AND,
+          b"xor" => Self::XOR,
+          b"shl" => Self::SHL,
+          b"shr" => Self::SHR,
+          b"sar" => Self::SAR,
+          b"clz" => Self::CLZ,
+          b"pop" => Self::POP,
+          b"gas" => Self::GAS,
+          _ => return None,
+        },
+        4 => match bytes {
+          b"stop" => Self::STOP,
+          b"sdiv" => Self::SDIV,
+          b"smod" => Self::SMOD,
+          b"byte" => Self::BYTE,
+          b"call" => Self::CALL,
+          b"log0" => Self::LOG0,
+          b"log1" => Self::LOG1,
+          b"log2" => Self::LOG2,
+          b"log3" => Self::LOG3,
+          b"log4" => Self::LOG4,
+          _ => return None,
+        },
+        5 => match bytes {
+          b"mload" => Self::MLOAD,
+          b"sload" => Self::SLOAD,
+          b"tload" => Self::TLOAD,
+          b"msize" => Self::MSIZE,
+          b"mcopy" => Self::MCOPY,
+          _ => return None,
+        },
+        6 => match bytes {
+          b"iszero" => Self::ISZERO,
+          b"addmod" => Self::ADDMOD,
+          b"mulmod" => Self::MULMOD,
+          b"mstore" => Self::MSTORE,
+          b"sstore" => Self::SSTORE,
+          b"tstore" => Self::TSTORE,
+          b"caller" => Self::CALLER,
+          b"create" => Self::CREATE,
+          b"return" => Self::RETURN,
+          b"revert" => Self::REVERT,
+          b"origin" => Self::ORIGIN,
+          b"number" => Self::NUMBER,
+          _ => return None,
+        },
+        7 => match bytes {
+          b"mstore8" => Self::MSTORE8,
+          b"address" => Self::ADDRESS,
+          b"balance" => Self::BALANCE,
+          b"create2" => Self::CREATE2,
+          b"invalid" => Self::INVALID,
+          b"chainid" => Self::CHAINID,
+          b"basefee" => Self::BASEFEE,
+          _ => return None,
+        },
+        8 => match bytes {
+          b"callcode" => Self::CALLCODE,
+          b"gasprice" => Self::GASPRICE,
+          b"blobhash" => Self::BLOBHASH,
+          b"coinbase" => Self::COINBASE,
+          b"gaslimit" => Self::GASLIMIT,
+          _ => return None,
+        },
+        9 => match bytes {
+          b"keccak256" => Self::KECCAK256,
+          b"callvalue" => Self::CALLVALUE,
+          b"blockhash" => Self::BLOCKHASH,
+          b"timestamp" => Self::TIMESTAMP,
+          _ => return None,
+        },
+        10 => match bytes {
+          b"signextend" => Self::SIGNEXTEND,
+          b"staticcall" => Self::STATICCALL,
+          b"difficulty" => Self::DIFFICULTY,
+          b"prevrandao" => Self::PREVRANDAO,
+          _ => return None,
+        },
+        11 => match bytes {
+          b"selfbalance" => Self::SELFBALANCE,
+          b"extcodesize" => Self::EXTCODESIZE,
+          b"extcodecopy" => Self::EXTCODECOPY,
+          b"extcodehash" => Self::EXTCODEHASH,
+          b"blobbasefee" => Self::BLOBBASEFEE,
+          _ => return None,
+        },
+        12 => match bytes {
+          b"calldataload" => Self::CALLDATALOAD,
+          b"calldatasize" => Self::CALLDATASIZE,
+          b"calldatacopy" => Self::CALLDATACOPY,
+          b"delegatecall" => Self::DELEGATECALL,
+          b"selfdestruct" => Self::SELFDESTRUCT,
+          _ => return None,
+        },
+        14 => match bytes {
+          b"returndatasize" => Self::RETURNDATASIZE,
+          b"returndatacopy" => Self::RETURNDATACOPY,
+          _ => return None,
+        },
+        _ => return None,
+      })
+    }
+  }
 }

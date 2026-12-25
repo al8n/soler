@@ -1,23 +1,23 @@
-use crate::types::{LitHexStr, LitRegularStr, LitStrDelimiterKind};
 use derive_more::{From, IsVariant, TryUnwrap, Unwrap};
 
-/// The kind of string literal of Solidity
+use crate::types::{LitHexStr, LitRegularStr, LitStrDelimiterKind};
+
+/// The kind of a Solidity string literal.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, IsVariant)]
 pub enum LitStrKind {
-  /// The empty string literal
+  /// Empty string literal (`""` or `''`).
   Empty,
-  /// Non-empty string literal
+  /// Non-empty regular string literal (`"..."` or `'...'`).
   Regular,
-  /// Hex string literal
+  /// Hex string literal (`hex"..."` or `hex'...'`).
   Hex,
-  /// Unicode string literal
+  /// Unicode string literal (`unicode"..."` or `unicode'...'`).
   Unicode,
 }
 
-/// The empty string literal
+/// An empty string literal (`""` or `''`).
 ///
-/// Spec:
-/// - [Solidity empty string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.EmptyStringLiteral)
+/// Spec: [Solidity empty string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.EmptyStringLiteral)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct LitEmptyStr<S = ()> {
   delimiter: LitStrDelimiterKind,
@@ -30,38 +30,46 @@ impl<S> LitEmptyStr<S> {
     Self { delimiter, source }
   }
 
+  /// Creates an empty single-quoted string literal (`''`).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub(super) const fn single(source: S) -> Self {
+  pub const fn single(source: S) -> Self {
     Self::new(source, LitStrDelimiterKind::Single)
   }
 
+  /// Creates an empty double-quoted string literal (`""`).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub(super) const fn double(source: S) -> Self {
+  pub const fn double(source: S) -> Self {
     Self::new(source, LitStrDelimiterKind::Double)
   }
 
-  /// Get the delimiter kind of the non-empty string literal
+  /// Returns the quote delimiter kind.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn delimiter_kind(&self) -> LitStrDelimiterKind {
     self.delimiter
   }
 
-  /// Returns the source of the empty string literal, source will be `""` or `''`, delimiters included
+  /// Returns a reference to the source slice (`""` or `''`).
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn source_ref(&self) -> &S {
     &self.source
   }
 
-  /// Returns the source of the empty string literal, source will be `""` or `''`, delimiters included
+  /// Returns a copy of the source slice (`""` or `''`).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn source(self) -> S
+  pub const fn source(&self) -> S
   where
     S: Copy,
   {
     self.source
   }
 
-  /// Maps the inner source of the empty string literal to another type
+  /// Consumes the literal and returns its inner source slice.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub fn into_data(self) -> S {
+    self.source
+  }
+
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn map<F, U>(self, f: F) -> LitEmptyStr<U>
   where
@@ -70,17 +78,16 @@ impl<S> LitEmptyStr<S> {
     LitEmptyStr::new(f(self.source), self.delimiter)
   }
 
-  /// Returns a unit empty string literal with the same delimiter
+  /// Returns a payload-free copy of this empty string literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn unit(&self) -> LitEmptyStr<()> {
     LitEmptyStr::new((), self.delimiter)
   }
 }
 
-/// The unicode string literal
+/// A Solidity unicode string literal (`unicode"..."` or `unicode'...'`).
 ///
-/// Spec:
-/// - [Solidity unicode string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.UnicodeStringLiteral)
+/// Spec: [Solidity unicode string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.UnicodeStringLiteral)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct LitUnicodeStr<S = ()> {
   delimiter: LitStrDelimiterKind,
@@ -93,38 +100,46 @@ impl<S> LitUnicodeStr<S> {
     Self { delimiter, lit }
   }
 
+  /// Creates a single-quoted unicode string literal (`unicode'...'`).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub(crate) const fn single(lit: S) -> Self {
+  pub const fn single(lit: S) -> Self {
     Self::new(LitStrDelimiterKind::Single, lit)
   }
 
+  /// Creates a double-quoted unicode string literal (`unicode"..."`).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub(crate) const fn double(lit: S) -> Self {
+  pub const fn double(lit: S) -> Self {
     Self::new(LitStrDelimiterKind::Double, lit)
   }
 
-  /// Get the delimiter kind of the unicode string literal
+  /// Returns the quote delimiter kind.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn delimiter_kind(&self) -> LitStrDelimiterKind {
     self.delimiter
   }
 
-  /// Returns the source of the unicode string literal, source will be `unicode"..."` or `unicode'...'`, delimiters included
+  /// Returns a reference to the source slice (delimiters included).
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn source_ref(&self) -> &S {
     &self.lit
   }
 
-  /// Returns the source of the unicode string literal, source will be `unicode"..."` or `unicode'...'`, delimiters included
+  /// Returns a copy of the source slice (delimiters included).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn source(self) -> S
+  pub const fn source(&self) -> S
   where
     S: Copy,
   {
     self.lit
   }
 
-  /// Maps the inner source of the unicode string literal to another type
+  /// Consumes the literal and returns its inner source slice.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub fn into_data(self) -> S {
+    self.lit
+  }
+
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn map<F, U>(self, f: F) -> LitUnicodeStr<U>
   where
@@ -133,14 +148,14 @@ impl<S> LitUnicodeStr<S> {
     LitUnicodeStr::new(self.delimiter, f(self.lit))
   }
 
-  /// Returns a unit unicode string literal with the same delimiter
+  /// Returns a payload-free copy of this unicode string literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn unit(&self) -> LitUnicodeStr<()> {
     LitUnicodeStr::new(self.delimiter, ())
   }
 }
 
-/// The string literal of Solidity
+/// A Solidity string literal.
 ///
 /// Spec:
 /// - [Solidity string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.stringLiteral)
@@ -150,13 +165,13 @@ impl<S> LitUnicodeStr<S> {
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum LitStr<S = ()> {
-  /// The empty string literal
+  /// Empty string literal.
   Empty(LitEmptyStr<S>),
-  /// Non-empty string literal
+  /// Non-empty regular string literal.
   Regular(LitRegularStr<S>),
-  /// Hex string literal
+  /// Hex string literal.
   Hex(LitHexStr<S>),
-  /// Unicode string literal
+  /// Unicode string literal.
   Unicode(LitUnicodeStr<S>),
 }
 
@@ -165,28 +180,28 @@ impl core::fmt::Display for LitStr {
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     match (self.delimiter_kind(), self.kind()) {
       (LitStrDelimiterKind::Single, LitStrKind::Empty) => {
-        write!(f, "empty single-quoted string literal")
+        f.write_str("empty single-quoted string literal")
       }
       (LitStrDelimiterKind::Single, LitStrKind::Regular) => {
-        write!(f, "non-empty single-quoted string literal")
+        f.write_str("non-empty single-quoted string literal")
       }
       (LitStrDelimiterKind::Single, LitStrKind::Hex) => {
-        write!(f, "hexadecimal single-quoted string literal")
+        f.write_str("hexadecimal single-quoted string literal")
       }
       (LitStrDelimiterKind::Single, LitStrKind::Unicode) => {
-        write!(f, "unicode single-quoted string literal")
+        f.write_str("unicode single-quoted string literal")
       }
       (LitStrDelimiterKind::Double, LitStrKind::Empty) => {
-        write!(f, "empty double-quoted string literal")
+        f.write_str("empty double-quoted string literal")
       }
       (LitStrDelimiterKind::Double, LitStrKind::Regular) => {
-        write!(f, "non-empty double-quoted string literal")
+        f.write_str("non-empty double-quoted string literal")
       }
       (LitStrDelimiterKind::Double, LitStrKind::Hex) => {
-        write!(f, "hexadecimal double-quoted string literal")
+        f.write_str("hexadecimal double-quoted string literal")
       }
       (LitStrDelimiterKind::Double, LitStrKind::Unicode) => {
-        write!(f, "unicode double-quoted string literal")
+        f.write_str("unicode double-quoted string literal")
       }
     }
   }
@@ -194,20 +209,20 @@ impl core::fmt::Display for LitStr {
 
 impl<S> From<LitStr<S>> for LitStrKind {
   #[inline]
-  fn from(str: LitStr<S>) -> Self {
-    str.kind()
+  fn from(s: LitStr<S>) -> Self {
+    s.kind()
   }
 }
 
 impl<S> From<&LitStr<S>> for LitStrKind {
   #[inline]
-  fn from(str: &LitStr<S>) -> Self {
-    str.kind()
+  fn from(s: &LitStr<S>) -> Self {
+    s.kind()
   }
 }
 
 impl<S> LitStr<S> {
-  /// Returns the delimiter kind of the string literal
+  /// Returns the quote delimiter kind.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn delimiter_kind(&self) -> LitStrDelimiterKind {
     match self {
@@ -218,7 +233,7 @@ impl<S> LitStr<S> {
     }
   }
 
-  /// Returns the kind of the string literal
+  /// Returns the kind of the string literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn kind(&self) -> LitStrKind {
     match self {
@@ -229,7 +244,29 @@ impl<S> LitStr<S> {
     }
   }
 
-  /// Maps the inner source of the string literal to another type
+  /// Returns a reference to the inner source slice.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn source_ref(&self) -> &S {
+    match self {
+      Self::Empty(e) => e.source_ref(),
+      Self::Regular(r) => r.source_ref(),
+      Self::Hex(h) => h.source_ref(),
+      Self::Unicode(u) => u.source_ref(),
+    }
+  }
+
+  /// Consumes the literal and returns its inner source slice.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub fn into_data(self) -> S {
+    match self {
+      Self::Empty(e) => e.into_data(),
+      Self::Regular(r) => r.into_data(),
+      Self::Hex(h) => h.into_data(),
+      Self::Unicode(u) => u.into_data(),
+    }
+  }
+
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn map<F, U>(self, f: F) -> LitStr<U>
   where
@@ -243,7 +280,7 @@ impl<S> LitStr<S> {
     }
   }
 
-  /// Returns a unit string literal with the same delimiter
+  /// Returns a payload-free copy of this string literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn unit(&self) -> LitStr {
     match self {

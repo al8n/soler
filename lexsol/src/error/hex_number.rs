@@ -1,13 +1,13 @@
 use derive_more::{From, IsVariant, TryUnwrap, Unwrap};
-use tokit::{
+use tokora::{
   SimpleSpan,
   error::{IncompleteToken, Malformed, UnexpectedSuffix},
-  utils::{Lexeme, human_display::DisplayHuman},
+  utils::{DisplayHuman, Lexeme},
 };
 
 use crate::Lxr;
 
-/// The hexadecimal literal of Yul
+/// Knowledge marker for a hexadecimal number literal of language `L`.
 #[derive(PartialEq, Eq, Clone, Copy, Hash)]
 pub struct HexadecimalLiteral<L>(L);
 
@@ -21,7 +21,6 @@ where
 }
 
 impl<L: Lxr> HexadecimalLiteral<L> {
-  /// The init constant for HexadecimalLiteral
   pub(crate) const INIT: Self = Self(L::INIT);
 }
 
@@ -43,30 +42,17 @@ where
   }
 }
 
-/// The error type for hexadecimal literal lexing errors
+/// Lexing error for hexadecimal number literals.
 #[derive(Debug, PartialEq, Eq, Clone, From, IsVariant, Unwrap, TryUnwrap)]
 #[non_exhaustive]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum HexadecimalError<L, Char = char> {
-  /// Incomplete hexadecimal literal, missing digits.
-  ///
-  /// Returned when there is a `0x` prefix but no hexadecimal digits follow.
+  /// Incomplete hexadecimal literal (`0x` with no following digits).
   Incomplete(IncompleteToken<HexadecimalLiteral<L>>),
-
-  /// Malformed hexadecimal literal.
-  ///
-  /// Returned when a semi-valid hexadecimal literal is found but is malformed.
-  ///
-  /// For example,
-  /// - `0x12_34`, where underscores are not allowed in Yul hexadecimal literals.
-  /// - `0X1264`, where `0X` is not avalid hexadecimal prefix in Yul (should be `0x`).
-  /// - `0xx1234`, where multiple `x` characters are not allowed in the prefix.
+  /// Malformed hexadecimal literal (e.g. `0X12`, `0xx12`, `0x_1`, `0x1_`, or `0x12_34` in Yul).
   Malformed(Malformed<HexadecimalLiteral<L>>),
-  /// Unexpected suffix found after hexadecimal literal.
-  ///
-  /// Returned when there are invalid characters following a valid hexadecimal literal.
-  /// For example, `0x1G` where `G` is not a valid hex digit.
+  /// Unexpected identifier-like suffix following a valid hexadecimal literal (e.g. `0x1G`).
   UnexpectedSuffix(UnexpectedSuffix<Char, HexadecimalLiteral<L>>),
 }
 
@@ -78,16 +64,13 @@ where
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     match self {
       Self::Incomplete(_) => {
-        write!(
-          f,
-          "incomplete hexadecimal literal, missing digits after '0x' prefix"
-        )
+        f.write_str("incomplete hexadecimal literal, missing digits after '0x' prefix")
       }
       Self::UnexpectedSuffix(suffix) => match suffix.suffix() {
         Lexeme::Char(pc) => {
           write!(
             f,
-            "unexpected character '{}' after hexadecimal literal at {} after hexadecimal literal at {}",
+            "unexpected character '{}' at {} after hexadecimal literal at {}",
             pc.char_ref().display(),
             pc.position(),
             suffix.token(),
@@ -96,19 +79,19 @@ where
         Lexeme::Range(span) => {
           write!(
             f,
-            "unexpected suffix after hexadecimal literal at {} after hexadecimal literal at {}",
+            "unexpected suffix at {} after hexadecimal literal at {}",
             span,
-            suffix.token()
+            suffix.token(),
           )
         }
       },
       Self::Malformed(malformed) => {
         write!(
           f,
-          "malformed hexadecimal literal at {}, {} hex number literal must match the regex ('{}')",
+          "malformed hexadecimal literal at {}, {} hex number literal must match ('{}')",
           malformed.span(),
           L::NAME,
-          L::HEX_NUMBER_PATTERN
+          L::HEX_NUMBER_PATTERN,
         )
       }
     }
@@ -126,7 +109,7 @@ impl<L, Char> HexadecimalError<L, Char>
 where
   L: Lxr,
 {
-  /// Create an unexpected suffix error with the given token and suffix.
+  /// Creates an unexpected-suffix error for a hexadecimal literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn unexpected_suffix(token: SimpleSpan, suffix: Lexeme<Char>) -> Self {
     Self::UnexpectedSuffix(
@@ -134,13 +117,13 @@ where
     )
   }
 
-  /// Create a malformed hexadecimal literal error with the given span.
+  /// Creates a malformed hexadecimal literal error.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn malformed(span: SimpleSpan) -> Self {
     Self::Malformed(Malformed::with_knowledge(span, HexadecimalLiteral::INIT))
   }
 
-  /// Create an incomplete hexadecimal literal error with the given span.
+  /// Creates an incomplete hexadecimal literal error.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn incomplete(span: SimpleSpan) -> Self {
     Self::Incomplete(IncompleteToken::with_knowledge(

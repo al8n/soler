@@ -1,13 +1,13 @@
 use derive_more::{From, IsVariant, TryUnwrap, Unwrap};
-use tokit::{
+use tokora::{
   SimpleSpan,
   error::{Malformed, UnexpectedSuffix},
-  utils::{Lexeme, human_display::DisplayHuman},
+  utils::{DisplayHuman, Lexeme},
 };
 
 use crate::Lxr;
 
-/// The decimal literal of Yul
+/// Knowledge marker for a decimal number literal of language `L`.
 #[derive(PartialEq, Eq, Clone, Copy, Hash)]
 pub struct DecimalLiteral<L>(L);
 
@@ -21,7 +21,6 @@ where
 }
 
 impl<L: Lxr> DecimalLiteral<L> {
-  /// The init constant for decimal literal
   pub(crate) const INIT: Self = Self(L::INIT);
 }
 
@@ -37,28 +36,18 @@ impl<L: Lxr> DisplayHuman for DecimalLiteral<L> {
   }
 }
 
-/// The error type for decimal literal lexing errors
+/// Lexing error for decimal number literals.
 #[derive(Debug, PartialEq, Eq, Clone, From, IsVariant, Unwrap, TryUnwrap)]
 #[non_exhaustive]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum DecimalError<L, Char = char> {
-  /// Leading zeros are not allowed in decimal literals.
-  ///
-  /// Returned when a decimal literal starts with `0` followed by other digits.
+  /// Leading zeros are not allowed in decimal literals (e.g. `01`, `0012`).
   #[from(skip)]
   LeadingZeros(Lexeme<Char>),
-  /// Malformed decimal literal.
-  ///
-  /// Returned when a semi-valid decimal literal is found but is malformed.
-  ///
-  /// For example,
-  /// - `12_34`, where underscores are not allowed in Yul decimal literals.
+  /// Malformed decimal literal (e.g. `12_34` in Yul, or `1__2` / `1_` in Solidity).
   Malformed(Malformed<DecimalLiteral<L>>),
-  /// Unexpected suffix found after decimal literal.
-  ///
-  /// Returned when there are invalid characters following a valid decimal literal.
-  /// For example, `123a` where `a` is not a valid digit.
+  /// Unexpected identifier-like suffix following a decimal literal (e.g. `123a`).
   UnexpectedSuffix(UnexpectedSuffix<Char, DecimalLiteral<L>>),
 }
 
@@ -66,7 +55,7 @@ impl<Char, L> DecimalError<L, Char>
 where
   L: Lxr,
 {
-  /// Create an unexpected suffix error with the given token and suffix.
+  /// Creates an unexpected-suffix error for a decimal literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn unexpected_suffix(token: SimpleSpan, suffix: Lexeme<Char>) -> Self {
     Self::UnexpectedSuffix(
@@ -74,7 +63,7 @@ where
     )
   }
 
-  /// Create a malformed decimal literal error with the given span.
+  /// Creates a malformed decimal literal error.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn malformed(span: SimpleSpan) -> Self {
     Self::Malformed(Malformed::with_knowledge(span, DecimalLiteral::INIT))
@@ -90,16 +79,16 @@ where
     match self {
       Self::LeadingZeros(l) => {
         if l.is_char() {
-          write!(f, "leading zero is not allowed in decimal literal")
+          f.write_str("leading zero is not allowed in decimal literal")
         } else {
-          write!(f, "leading zeros are not allowed in decimal literal")
+          f.write_str("leading zeros are not allowed in decimal literal")
         }
       }
       Self::UnexpectedSuffix(suffix) => match suffix.suffix() {
         Lexeme::Char(pc) => {
           write!(
             f,
-            "unexpected character '{}' after decimal literal at {} after decimal literal at {}",
+            "unexpected character '{}' at {} after decimal literal at {}",
             pc.char_ref().display(),
             pc.position(),
             suffix.token(),
@@ -108,19 +97,19 @@ where
         Lexeme::Range(span) => {
           write!(
             f,
-            "unexpected suffix after decimal literal at {} after decimal literal at {}",
+            "unexpected suffix at {} after decimal literal at {}",
             span,
-            suffix.token()
+            suffix.token(),
           )
         }
       },
       Self::Malformed(malformed) => {
         write!(
           f,
-          "malformed decimal literal at {}, {} decimal number literal must match the regex ('{}')",
+          "malformed decimal literal at {}, {} decimal number literal must match ('{}')",
           malformed.span(),
           L::NAME,
-          L::DECIMAL_NUMBER_PATTERN
+          L::DECIMAL_NUMBER_PATTERN,
         )
       }
     }
