@@ -17,3 +17,8 @@ extern crate std;
 
 /// Re-exported lexer crate.
 pub use lexsol;
+/// Re-exported Yul parser crate (embedded inside inline `assembly` AST nodes).
+pub use paryul;
+
+/// Solidity AST types parameterized by slice `S`, span `Span`, and allocator `A`.
+pub mod ast;

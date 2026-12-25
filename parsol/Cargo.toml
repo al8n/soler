@@ -4,20 +4,42 @@ version.workspace = true
 edition.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/parsol"
-description = "Solidity parser built on lexsol and tokora"
+description = "Solidity parser built on lexsol, paryul, and tokora"
 license.workspace = true
 rust-version.workspace = true
 
 [features]
 default = ["std", "evm"]
-alloc = ["lexsol/alloc"]
-std = ["lexsol/std"]
+alloc = ["lexsol/alloc", "paryul/alloc", "tokora/alloc", "packvec_0_2?/alloc"]
+std = [
+  "lexsol/std",
+  "paryul/std",
+  "tokora/std",
+  "thiserror/std",
+  "bytes_1?/std",
+  "hipstr_0_8?/std",
+  "packvec_0_2?/std",
+]
 
-yul = ["lexsol/yul"]
-evm = ["lexsol/evm"]
+evm = ["lexsol/evm", "paryul/evm"]
+
+bytes = ["bytes_1"]
+bytes_1 = ["dep:bytes_1", "lexsol/bytes_1", "paryul/bytes_1", "tokora/bytes_1"]
+hipstr = ["hipstr_0_8"]
+hipstr_0_8 = ["dep:hipstr_0_8", "lexsol/hipstr_0_8", "paryul/hipstr_0_8", "tokora/hipstr_0_8"]
+packvec = ["packvec_0_2"]
+packvec_0_2 = ["dep:packvec_0_2", "lexsol/packvec_0_2", "paryul/packvec_0_2", "tokora/packvec_0_2"]
 
 [dependencies]
-lexsol = { workspace = true, features = ["solidity"] }
+derive_more.workspace = true
+thiserror.workspace = true
+lexsol = { workspace = true, features = ["solidity", "yul"] }
+paryul = { workspace = true, features = ["solidity"] }
+tokora = { workspace = true, features = ["pratt"] }
+
+bytes_1 = { workspace = true, optional = true }
+hipstr_0_8 = { workspace = true, optional = true }
+packvec_0_2 = { workspace = true, optional = true }
 
 [lints]
 workspace = true
