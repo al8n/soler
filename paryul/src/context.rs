@@ -11,13 +11,13 @@ use lexsol::{
       Between, Leading, MissingElementOf, MissingSeparatorOf, Trailing, UnclosedOf,
       UnexpectedEndOf, UnexpectedSeparatorOf, UnexpectedTokenOf,
     },
-    punct::Pair,
+    punct::{Pair, Punct},
   },
   yul::syntactic::{Token as YulTok, TokenKind as YulTokenKind},
 };
 use tokora::{
   SimpleSpan, Source, Token,
-  punct::{Brace, Paren},
+  punct::{Brace, Comma, Paren},
 };
 
 use crate::error::{
@@ -37,6 +37,8 @@ pub trait YulToken<'inp>: Token<'inp> + sealed::Sealed {
   type BracePair: Pair<'inp, Self>;
   /// `( ... )` delimiter pair for this token type.
   type ParenPair: Pair<'inp, Self>;
+  /// `,` separator punctuator for this token type.
+  type CommaPunct: Punct<'inp, Self>;
 
   /// Wraps a Yul token kind into this lexer's token kind.
   fn kind_of(kind: YulTokenKind) -> Self::Kind;
@@ -58,6 +60,7 @@ where
   type Slice = S;
   type BracePair = Brace;
   type ParenPair = Paren;
+  type CommaPunct = Comma;
 
   #[inline(always)]
   fn kind_of(kind: YulTokenKind) -> Self::Kind {
@@ -89,6 +92,7 @@ where
   type Slice = S;
   type BracePair = lexsol::syntactic::YulBrace;
   type ParenPair = lexsol::syntactic::YulParen;
+  type CommaPunct = lexsol::syntactic::YulComma;
 
   #[inline(always)]
   fn kind_of(kind: YulTokenKind) -> Self::Kind {

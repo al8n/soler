@@ -257,6 +257,28 @@ fn switch_and_delimiter_error_diagnostics() {
   assert!(errs[1].1.is_missing_element());
   assert!(errs[2].1.is_missing_separator());
   assert!(errs[3].1.is_unexpected_trailing_separator());
+
+  // Same separator recovery on function parameter lists via tokora Repetition
+  let (res, parts) = parse_block_in("{ function f(, a, , b c,) {} }", std::alloc::Global);
+  let block = res.expect("recovers param list");
+  assert_eq!(block.statements().len(), 1);
+  let errs: Vec<_> = parts.emitter.errors().collect();
+  assert_eq!(errs.len(), 4);
+  assert!(errs[0].1.is_unexpected_leading_separator());
+  assert!(errs[1].1.is_missing_element());
+  assert!(errs[2].1.is_missing_separator());
+  assert!(errs[3].1.is_unexpected_trailing_separator());
+
+  // Non-expression token recovery inside call arguments via tokora Repetition
+  let (res, parts) = parse_block_in("{ f(1, let, 2) }", std::alloc::Global);
+  let block = res.expect("recovers bad arg token");
+  assert_eq!(block.statements().len(), 1);
+  let errs: Vec<_> = parts.emitter.errors().collect();
+  assert_eq!(errs.len(), 1);
+  assert!(matches!(
+    errs[0].1,
+    Error::Syntax(s) if s.expected() == ExpectedConstruct::Expression
+  ));
 }
 
 #[test]

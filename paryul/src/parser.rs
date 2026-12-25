@@ -4,13 +4,12 @@ use std::vec::Vec;
 
 use lexsol::{
   tk::{
-    Failure, Input, PResult, ParseAttempt,
+    Failure, Input, PResult, ParseAttempt, ParseInput as _, TryParseInput as _,
     input::{Kind, Tok},
     problem::{
-      Between, Leading, MissingElementOf, MissingSeparator, MissingSeparatorOf, Trailing,
-      UnclosedOf, UnexpectedEndOf, UnexpectedSeparator, UnexpectedSeparatorOf, UnexpectedTokenOf,
+      MissingElementOf, Trailing, UnexpectedEndOf, UnexpectedSeparator, UnexpectedSeparatorOf,
+      UnexpectedTokenOf,
     },
-    punct::{Pair, Punct},
   },
   types::{
     LitNumber,
@@ -20,10 +19,10 @@ use lexsol::{
 };
 use tokora::{
   SimpleSpan,
-  error::{MissingSyntax, MissingToken, Unclosed, UnexpectedToken},
+  error::{MissingSyntax, UnexpectedToken},
   span::Spanned,
   types::Ident,
-  utils::{CowStr, Expected},
+  utils::CowStr,
 };
 
 #[cfg(feature = "evm")]
@@ -126,32 +125,6 @@ fn emit_trailing_sep<'inp, C: YulContext<'inp>>(
 
 #[cold]
 #[inline(never)]
-fn emit_leading_sep<'inp, C: YulContext<'inp>>(
-  inp: &mut Input<'inp, C>,
-  span: SimpleSpan,
-  sep_name: &'static str,
-  tok: Tok<'inp, C>,
-) -> PResult<'inp, (), C> {
-  let ut = UnexpectedToken::of(span).with_found(tok);
-  let problem = UnexpectedSeparator::<_, _, _, Leading, _>::new(CowStr::from_static(sep_name), ut);
-  inp.problem::<UnexpectedSeparatorOf<'inp, C, Leading>>(span, problem)
-}
-
-#[cold]
-#[inline(never)]
-fn emit_missing_sep<'inp, C: YulContext<'inp>>(
-  inp: &mut Input<'inp, C>,
-  at: usize,
-  sep_name: &'static str,
-  sep_kind: YulTokenKind,
-) -> PResult<'inp, (), C> {
-  let mt = MissingToken::of(at).with_expected(Expected::one(yul_kind::<C>(sep_kind)));
-  let problem = MissingSeparator::<_, _, Between, _>::new(CowStr::from_static(sep_name), mt);
-  inp.problem::<MissingSeparatorOf<'inp, C, Between>>(SimpleSpan::new(at, at), problem)
-}
-
-#[cold]
-#[inline(never)]
 fn emit_missing_elem<'inp, C: YulContext<'inp>>(
   inp: &mut Input<'inp, C>,
   at: usize,
@@ -204,17 +177,6 @@ fn invalid_ident_data(kind: YulTokenKind) -> Option<InvalidIdentifierData> {
       Some(InvalidIdentifierData::LitHexadecimal(h))
     }
     _ => None,
-  }
-}
-
-/// Checks whether a token kind can start a Yul expression.
-#[inline]
-const fn is_expr_start(kind: YulTokenKind) -> bool {
-  match kind {
-    YulTokenKind::Identifier | YulTokenKind::Lit(_) => true,
-    #[cfg(feature = "evm")]
-    YulTokenKind::EvmBuiltin(_) => true,
-    _ => false,
   }
 }
 
@@ -315,94 +277,43 @@ fn parse_function_call_after_name<'inp, C: YulContext<'inp>>(
   Ok(FunctionCall::new(inp.since(start), name, args))
 }
 
+fn try_call_arg<'inp, C: YulContext<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, ParseAttempt<ExprOf<'inp, C>>, C> {
+  match try_expression(inp)? {
+    ParseAttempt::Accept(expr) => Ok(ParseAttempt::Accept(expr)),
+    ParseAttempt::Decline => match inp.peek()? {
+      None => Ok(ParseAttempt::Decline),
+      Some(k)
+        if matches!(
+          as_yul::<C>(k),
+          Some(YulTokenKind::RParen | YulTokenKind::Comma)
+        ) =>
+      {
+        Ok(ParseAttempt::Decline)
+      }
+      Some(_) => {
+        let span = inp.take();
+        Err(Failure::new::<SyntaxError<SimpleSpan>>(SyntaxError::new(
+          span,
+          ExpectedConstruct::Expression,
+        )))
+      }
+    },
+  }
+}
+
 fn parse_call_args<'inp, C: YulContext<'inp>>(
   inp: &mut Input<'inp, C>,
 ) -> PResult<'inp, ExprVec<'inp, C>, C> {
+  type CommaPunct<'a, Cx> = <Tok<'a, Cx> as YulToken<'a>>::CommaPunct;
   type ParenPair<'a, Cx> = <Tok<'a, Cx> as YulToken<'a>>::ParenPair;
 
-  let open_kind =
-    <<ParenPair<'inp, C> as Pair<'inp, Tok<'inp, C>>>::Open as Punct<'inp, Tok<'inp, C>>>::kind();
-  let open = match inp.peek()? {
-    Some(k) if ParenPair::<'inp, C>::is_open(&k) => inp.take(),
-    _ => return Err(inp.unexpected(open_kind)),
-  };
-
-  let mut args = Vec::new_in(inp.alloc());
-  let mut need_sep = false;
-
-  loop {
-    match inp.peek()? {
-      None => {
-        let problem = Unclosed::of(
-          open,
-          ParenPair::<'inp, C>::KIND,
-          ParenPair::<'inp, C>::name(),
-        );
-        inp.problem::<UnclosedOf<'inp, C>>(open, problem)?;
-        break;
-      }
-      Some(k) if ParenPair::<'inp, C>::is_close(&k) => {
-        inp.take();
-        break;
-      }
-      Some(k) => match as_yul::<C>(k) {
-        Some(YulTokenKind::Comma) => {
-          let comma = inp.next()?.expect("peeked comma");
-          if args.is_empty() && !need_sep {
-            emit_leading_sep(inp, comma.span, ",", comma.data)?;
-          } else if !need_sep {
-            emit_missing_elem(inp, comma.span.start())?;
-          } else {
-            // Normal separator after an argument — check for trailing `,` before `)` or EOF.
-            match inp.peek()? {
-              None => {
-                emit_trailing_sep(inp, comma.span, ",", comma.data)?;
-                let problem = Unclosed::of(
-                  open,
-                  ParenPair::<'inp, C>::KIND,
-                  ParenPair::<'inp, C>::name(),
-                );
-                inp.problem::<UnclosedOf<'inp, C>>(open, problem)?;
-                break;
-              }
-              Some(nk) if ParenPair::<'inp, C>::is_close(&nk) => {
-                emit_trailing_sep(inp, comma.span, ",", comma.data)?;
-                inp.take();
-                break;
-              }
-              _ => {
-                need_sep = false;
-              }
-            }
-          }
-        }
-        Some(yk) if is_expr_start(yk) => {
-          if need_sep {
-            let at = inp.here()?;
-            emit_missing_sep(inp, at, ",", YulTokenKind::Comma)?;
-          }
-          match try_expression(inp)? {
-            ParseAttempt::Accept(expr) => {
-              inp.push_into(&mut args, expr)?;
-              need_sep = true;
-            }
-            ParseAttempt::Decline => {
-              let span = head_or_eof_span(inp)?;
-              emit_syntax(inp, span, ExpectedConstruct::Expression)?;
-              inp.take();
-            }
-          }
-        }
-        _ => {
-          let span = head_or_eof_span(inp)?;
-          emit_syntax(inp, span, ExpectedConstruct::Expression)?;
-          inp.take();
-        }
-      },
-    }
-  }
-
-  Ok(args)
+  try_call_arg::<C>
+    .separated::<CommaPunct<'inp, C>>()
+    .delimited::<ParenPair<'inp, C>>()
+    .collect::<ExprVec<'inp, C>>()
+    .parse_input(inp)
 }
 
 /// Parses a Yul function call (`add(1, 2)` or `foo()`).
@@ -850,103 +761,59 @@ pub fn switch_statement<'inp, C: YulContext<'inp>>(
   Ok(SwitchStatement::new(inp.since(start), expr, cases, default))
 }
 
+fn try_param_name<'inp, C: YulContext<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, ParseAttempt<VariableName<C::Text, SimpleSpan>>, C> {
+  match inp.peek()? {
+    None => Ok(ParseAttempt::Decline),
+    Some(k) => match as_yul::<C>(k) {
+      Some(YulTokenKind::RParen | YulTokenKind::Comma) => Ok(ParseAttempt::Decline),
+      Some(YulTokenKind::Identifier) => {
+        let span = inp.take();
+        let text = inp.text(&span);
+        Ok(ParseAttempt::Accept(VariableName::new(Ident::new(
+          span, text,
+        ))))
+      }
+      Some(other) => {
+        if let Some(data) = invalid_ident_data(other) {
+          let span = inp.take();
+          let text = inp.text(&span);
+          inp.problem(span, InvalidVariableName::new(span, data))?;
+          Ok(ParseAttempt::Accept(VariableName::new(Ident::new(
+            span, text,
+          ))))
+        } else {
+          let span = inp.take();
+          Err(Failure::new::<SyntaxError<SimpleSpan>>(SyntaxError::new(
+            span,
+            ExpectedConstruct::VariableName,
+          )))
+        }
+      }
+      None => {
+        let span = inp.take();
+        Err(Failure::new::<SyntaxError<SimpleSpan>>(SyntaxError::new(
+          span,
+          ExpectedConstruct::VariableName,
+        )))
+      }
+    },
+  }
+}
+
 fn parse_function_def_args<'inp, C: YulContext<'inp>>(
   inp: &mut Input<'inp, C>,
 ) -> PResult<'inp, FunctionDefinitionArguments<C::Text, SimpleSpan, C::Alloc>, C> {
+  type CommaPunct<'a, Cx> = <Tok<'a, Cx> as YulToken<'a>>::CommaPunct;
   type ParenPair<'a, Cx> = <Tok<'a, Cx> as YulToken<'a>>::ParenPair;
 
-  let open_kind =
-    <<ParenPair<'inp, C> as Pair<'inp, Tok<'inp, C>>>::Open as Punct<'inp, Tok<'inp, C>>>::kind();
   let start = inp.here()?;
-  let open = match inp.peek()? {
-    Some(k) if ParenPair::<'inp, C>::is_open(&k) => inp.take(),
-    _ => return Err(inp.unexpected(open_kind)),
-  };
-
-  let mut params = Vec::new_in(inp.alloc());
-  let mut need_sep = false;
-
-  loop {
-    match inp.peek()? {
-      None => {
-        let problem = Unclosed::of(
-          open,
-          ParenPair::<'inp, C>::KIND,
-          ParenPair::<'inp, C>::name(),
-        );
-        inp.problem::<UnclosedOf<'inp, C>>(open, problem)?;
-        break;
-      }
-      Some(k) if ParenPair::<'inp, C>::is_close(&k) => {
-        inp.take();
-        break;
-      }
-      Some(k) => match as_yul::<C>(k) {
-        Some(YulTokenKind::Comma) => {
-          let comma = inp.next()?.expect("peeked comma");
-          if params.is_empty() && !need_sep {
-            emit_leading_sep(inp, comma.span, ",", comma.data)?;
-          } else if !need_sep {
-            emit_missing_elem(inp, comma.span.start())?;
-          } else {
-            match inp.peek()? {
-              None => {
-                emit_trailing_sep(inp, comma.span, ",", comma.data)?;
-                let problem = Unclosed::of(
-                  open,
-                  ParenPair::<'inp, C>::KIND,
-                  ParenPair::<'inp, C>::name(),
-                );
-                inp.problem::<UnclosedOf<'inp, C>>(open, problem)?;
-                break;
-              }
-              Some(nk) if ParenPair::<'inp, C>::is_close(&nk) => {
-                emit_trailing_sep(inp, comma.span, ",", comma.data)?;
-                inp.take();
-                break;
-              }
-              _ => {
-                need_sep = false;
-              }
-            }
-          }
-        }
-        Some(YulTokenKind::Identifier) => {
-          if need_sep {
-            let at = inp.here()?;
-            emit_missing_sep(inp, at, ",", YulTokenKind::Comma)?;
-          }
-          let span = inp.take();
-          let text = inp.text(&span);
-          inp.push_into(&mut params, VariableName::new(Ident::new(span, text)))?;
-          need_sep = true;
-        }
-        Some(other) => {
-          if let Some(data) = invalid_ident_data(other) {
-            if need_sep {
-              let at = inp.here()?;
-              emit_missing_sep(inp, at, ",", YulTokenKind::Comma)?;
-            }
-            let span = inp.take();
-            let text = inp.text(&span);
-            inp.problem(span, InvalidVariableName::new(span, data))?;
-            inp.push_into(&mut params, VariableName::new(Ident::new(span, text)))?;
-            need_sep = true;
-          } else {
-            let span = head_or_eof_span(inp)?;
-            emit_syntax(inp, span, ExpectedConstruct::VariableName)?;
-            inp.take();
-          }
-        }
-        None => {
-          let span = head_or_eof_span(inp)?;
-          emit_syntax(inp, span, ExpectedConstruct::VariableName)?;
-          inp.take();
-        }
-      },
-    }
-  }
-
+  let params = try_param_name::<C>
+    .separated::<CommaPunct<'inp, C>>()
+    .delimited::<ParenPair<'inp, C>>()
+    .collect::<VarNameVec<'inp, C>>()
+    .parse_input(inp)?;
   Ok(FunctionDefinitionArguments::new(inp.since(start), params))
 }
 

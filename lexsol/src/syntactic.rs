@@ -4,7 +4,7 @@ use derive_more::{Display, From, IsVariant, TryUnwrap, Unwrap};
 use tokora::{
   ScanLookahead, SimpleSpan, Slice,
   delimiter::DelimiterKind,
-  punct::{CloseBrace, CloseParen, OpenBrace, OpenParen},
+  punct::{CloseBrace, CloseParen, Comma, OpenBrace, OpenParen},
   utils::CowStr,
 };
 
@@ -188,6 +188,10 @@ pub struct YulCloseParen;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct YulParen;
 
+/// Yul `,` punctuator marker for [`Token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct YulComma;
+
 impl<'inp, S> Punct<'inp, Token<S>> for YulOpenBrace
 where
   Token<S>: tokora::Token<'inp, Kind = TokenKind>,
@@ -301,5 +305,27 @@ where
   #[inline]
   fn name() -> CowStr {
     CowStr::from_static("()")
+  }
+}
+
+impl<'inp, S> Punct<'inp, Token<S>> for YulComma
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type At<Sp, Lang: ?Sized> = Comma<Sp, (), Lang>;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static(",")
+  }
+
+  #[inline]
+  fn kind() -> TokenKind {
+    TokenKind::Yul(yul::TokenKind::Comma)
+  }
+
+  #[inline]
+  fn at<Sp, Lang: ?Sized>(span: Sp) -> Self::At<Sp, Lang> {
+    Comma::new(span).change_language()
   }
 }
