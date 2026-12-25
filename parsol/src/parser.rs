@@ -213,6 +213,7 @@ pub fn identifier_path<'inp, C: SolContext<'inp>>(
   let mut segments = Vec::new_in(inp.alloc());
   inp.push_into(&mut segments, first)?;
 
+  // list-without-end: identifier paths end where no `.` follows (no closing delimiter).
   while inp.eat(sol_kind(SolKind::Dot))?.is_some() {
     let next = identifier(inp)?;
     inp.push_into(&mut segments, next)?;

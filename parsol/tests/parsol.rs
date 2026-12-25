@@ -5,7 +5,7 @@ extern crate alloc;
 use alloc::{alloc::Global, format, string::ToString, vec::Vec};
 
 use lexsol::{
-  State,
+  EvmVersion, State,
   sol::ReservedKeyword,
   tk::{Failure, Fatal, Halt, Input, Limits, Parts, Verbose, parse::parse_in},
 };
@@ -204,21 +204,29 @@ fn parses_types_and_parameter_lists() {
 
 #[test]
 fn operator_precedence_and_associativity_match_solc_0_8_39() {
-  // Prefix unary binds ABOVE `**` in solc v0.8.39: `-a ** b` == `(-a) ** b`.
+  // solc v0.8.39 AST:
+  //   BinaryOperation("**", lhs: UnaryOperation("-", Identifier("a")), rhs: Identifier("b"))
   let e = parse_expression("-a ** b").expect("-a ** b");
   let bin = e.unwrap_binary_ref();
   assert_eq!(*bin.op().data(), BinaryOp::Exp);
-  assert_eq!(*bin.lhs().unwrap_unary_ref().op().data(), UnaryOp::Neg);
+  let neg = bin.lhs().unwrap_unary_ref();
+  assert_eq!(*neg.op().data(), UnaryOp::Neg);
+  assert_eq!(neg.operand().unwrap_identifier_ref().source_ref(), &"a");
   assert_eq!(bin.rhs().unwrap_identifier_ref().source_ref(), &"b");
 
-  // `a ** -b` == `a ** (-b)`.
+  // solc v0.8.39 AST:
+  //   BinaryOperation("**", lhs: Identifier("a"), rhs: UnaryOperation("-", Identifier("b")))
   let e = parse_expression("a ** -b").expect("a ** -b");
   let bin = e.unwrap_binary_ref();
   assert_eq!(*bin.op().data(), BinaryOp::Exp);
   assert_eq!(bin.lhs().unwrap_identifier_ref().source_ref(), &"a");
-  assert_eq!(*bin.rhs().unwrap_unary_ref().op().data(), UnaryOp::Neg);
+  let neg = bin.rhs().unwrap_unary_ref();
+  assert_eq!(*neg.op().data(), UnaryOp::Neg);
+  assert_eq!(neg.operand().unwrap_identifier_ref().source_ref(), &"b");
 
-  // `a ** b ** c` == `a ** (b ** c)` (right-associative).
+  // solc v0.8.39 AST (right-associative `**`):
+  //   BinaryOperation("**", lhs: Identifier("a"),
+  //     rhs: BinaryOperation("**", lhs: Identifier("b"), rhs: Identifier("c")))
   let e = parse_expression("a ** b ** c").expect("right-assoc exp");
   let bin = e.unwrap_binary_ref();
   assert_eq!(*bin.op().data(), BinaryOp::Exp);
@@ -289,19 +297,35 @@ fn operator_precedence_and_associativity_match_solc_0_8_39() {
     BinaryOp::And
   );
 
-  // Conditional `?:` and assignments share the lowest right-associative level.
+  // solc v0.8.39 AST (conditional `?:` and assignments share the lowest right-associative level):
+  //   Assignment("=", lhs: Identifier("a"),
+  //     rhs: Conditional(cond: Identifier("b"), true: Identifier("c"), false: Identifier("d")))
   let e = parse_expression("a = b ? c : d").expect("assign of cond");
-  assert_eq!(*e.unwrap_assign_ref().op().data(), AssignOp::Assign);
-  assert!(e.unwrap_assign_ref().rhs().is_conditional());
+  let assign = e.unwrap_assign_ref();
+  assert_eq!(*assign.op().data(), AssignOp::Assign);
+  assert_eq!(assign.lhs().unwrap_identifier_ref().source_ref(), &"a");
+  let cond = assign.rhs().unwrap_conditional_ref();
+  assert_eq!(cond.condition().unwrap_identifier_ref().source_ref(), &"b");
+  assert_eq!(
+    cond.then_branch().unwrap_identifier_ref().source_ref(),
+    &"c"
+  );
+  assert_eq!(
+    cond.else_branch().unwrap_identifier_ref().source_ref(),
+    &"d"
+  );
 
+  // solc v0.8.39 AST:
+  //   Conditional(cond: Identifier("a"), true: Identifier("b"),
+  //     false: Assignment("=", lhs: Identifier("c"), rhs: Identifier("d")))
   let e = parse_expression("a ? b : c = d").expect("cond else assign");
   let c = e.unwrap_conditional_ref();
   assert_eq!(c.condition().unwrap_identifier_ref().source_ref(), &"a");
   assert_eq!(c.then_branch().unwrap_identifier_ref().source_ref(), &"b");
-  assert_eq!(
-    *c.else_branch().unwrap_assign_ref().op().data(),
-    AssignOp::Assign
-  );
+  let else_assign = c.else_branch().unwrap_assign_ref();
+  assert_eq!(*else_assign.op().data(), AssignOp::Assign);
+  assert_eq!(else_assign.lhs().unwrap_identifier_ref().source_ref(), &"c");
+  assert_eq!(else_assign.rhs().unwrap_identifier_ref().source_ref(), &"d");
 
   let e = parse_expression("a ? b = x : c = y").expect("cond both assign");
   let c = e.unwrap_conditional_ref();
@@ -799,6 +823,50 @@ fn inline_assembly_shares_one_input_and_one_tree() {
 }
 
 #[test]
+fn inline_assembly_preserves_evm_version_on_entry_and_exit() {
+  // On London (`< Cancun`), `mcopy` is not yet an EVM built-in and is a valid Yul function name.
+  let src = r#"{
+    assembly {
+      function mcopy(a, b) -> c {
+        c := a
+      }
+      let r := mcopy(1, 2)
+    }
+    return 1;
+  }"#;
+
+  let london = State::solidity().with_evm_version(EvmVersion::London);
+  let mut inp = Input::<SolFatalContext<'_, str>>::with(src, london, Fatal, Limits::DEFAULT);
+  let block = parsol::block(&mut inp).expect("London inline assembly accepts function mcopy");
+  assert_eq!(inp.state(), &london);
+  assert!(inp.is_end().expect("eof"));
+  assert_eq!(block.statements().len(), 2);
+  let asm = block.statements()[0].unwrap_inline_assembly_ref();
+  assert_eq!(asm.body().statements().len(), 2);
+  assert!(block.statements()[1].is_return());
+
+  // Unclosed assembly recovery also restores Solidity mode with London preserved.
+  let mut unclosed_inp = Input::<SolVerboseContext<'_, str>>::with(
+    "assembly { let x := 1",
+    london,
+    Verbose::new_in(Global),
+    Limits::DEFAULT,
+  );
+  let _ = parsol::inline_assembly(&mut unclosed_inp);
+  assert_eq!(unclosed_inp.state(), &london);
+
+  // Under the default Osaka EVM version (`>= Cancun`), `mcopy` is a reserved EVM built-in.
+  #[cfg(feature = "evm")]
+  {
+    let err = parse_block(src).unwrap_err();
+    assert!(matches!(
+      err,
+      Failure::Error(Error::YulInvalidFunctionName(_))
+    ));
+  }
+}
+
+#[test]
 fn natspec_and_comments_reachability_zero_alloc() {
   let src = concat!(
     "{\n",
@@ -886,11 +954,11 @@ fn supports_all_source_text_backings() {
 
   #[cfg(feature = "packvec_0_2")]
   {
-    let uv = packvec_0_2::Utf8Vec::copy_from_str(src);
+    let uv: packvec_0_2::Utf8Vec = packvec_0_2::Utf8Vec::copy_from_str(src);
     let parsed = parse_block(&uv).expect("packvec Utf8Vec");
     assert_eq!(parsed.to_string(), src);
 
-    let bv = packvec_0_2::Vec::copy_from_slice(src.as_bytes());
+    let bv: packvec_0_2::Vec<u8> = packvec_0_2::Vec::copy_from_slice(src.as_bytes());
     let parsed2 = parse_block(&bv).expect("packvec Vec<u8>");
     assert_eq!(parsed2.statements().len(), 3);
   }

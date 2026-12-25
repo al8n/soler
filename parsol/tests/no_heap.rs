@@ -245,10 +245,7 @@ impl fmt::Write for CountingWriter {
   }
 }
 
-fn build_deep_block_comb<'a>(
-  arena: &'a Arena,
-  depth: usize,
-) -> Block<&'static str, SimpleSpan, &'a Arena> {
+fn build_deep_block_comb(arena: &Arena, depth: usize) -> Block<&'static str, SimpleSpan, &Arena> {
   let span = SimpleSpan::new(0, 2);
   let mut cur = Block::new(span, false, Vec::new_in(arena));
   for _ in 0..depth {
@@ -266,10 +263,10 @@ fn build_deep_block_comb<'a>(
   cur
 }
 
-fn build_deep_binary_comb<'a>(
-  arena: &'a Arena,
+fn build_deep_binary_comb(
+  arena: &Arena,
   depth: usize,
-) -> Expression<&'static str, SimpleSpan, &'a Arena> {
+) -> Expression<&'static str, SimpleSpan, &Arena> {
   let span = SimpleSpan::new(0, 1);
   // Left-deep chain `(((x + y) + y) + ...)` forces `PartialEq`, `Display`, and `Debug` to push
   // one pending right-hand operand per level, exceeding SmallStack's 32 inline slots.
@@ -288,10 +285,10 @@ fn build_deep_binary_comb<'a>(
   cur
 }
 
-fn build_deep_array_type_comb<'a>(
-  arena: &'a Arena,
+fn build_deep_array_type_comb(
+  arena: &Arena,
   depth: usize,
-) -> Expression<&'static str, SimpleSpan, &'a Arena> {
+) -> Expression<&'static str, SimpleSpan, &Arena> {
   let span = SimpleSpan::new(0, 1);
   // Nested `new bool[n][n]...[n]` accumulates one length expression per level on `SmallStack`.
   let mut ty = TypeName::Elementary(ElementaryType::new(span, ElementaryTypeKind::Bool));

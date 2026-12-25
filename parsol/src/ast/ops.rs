@@ -23,7 +23,7 @@ use super::nodes::{
   IdentifierPath, InlineArrayExpression, InlineAssemblyStatement, Literal, NamedArgument,
   NamedArguments, ParameterDeclaration, PositionalArguments, Statement, StringLiteral,
   TryStatement, TupleExpression, TypeName, VariableDeclaration, VariableDeclarationStatement,
-  VariableDeclarationTarget,
+  VariableDeclarationTarget, VariableDeclarationTuple,
 };
 
 // ── Niche-optimized iterative-drop box wrappers ─────────────────────────────────────────────────
@@ -2493,6 +2493,49 @@ fn fmt_var_decl_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
   f.write_str(" }")
 }
 
+fn fmt_var_decl_tuple_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
+  t: &VariableDeclarationTuple<S, Span, A>,
+  f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+  write!(
+    f,
+    "VariableDeclarationTuple {{ span: {:?}, declarations: [",
+    t.span
+  )?;
+  for (i, slot) in t.declarations.iter().enumerate() {
+    if i > 0 {
+      f.write_str(", ")?;
+    }
+    match slot {
+      Some(d) => {
+        f.write_str("Some(")?;
+        fmt_var_decl_debug(d, f)?;
+        f.write_str(")")?;
+      }
+      None => f.write_str("None")?,
+    }
+  }
+  f.write_str("] }")
+}
+
+fn fmt_var_decl_target_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
+  target: &VariableDeclarationTarget<S, Span, A>,
+  f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+  match target {
+    VariableDeclarationTarget::Single(d) => {
+      f.write_str("Single(")?;
+      fmt_var_decl_debug(d, f)?;
+      f.write_str(")")
+    }
+    VariableDeclarationTarget::Tuple(t) => {
+      f.write_str("Tuple(")?;
+      fmt_var_decl_tuple_debug(t, f)?;
+      f.write_str(")")
+    }
+  }
+}
+
 fn fmt_var_decl_stmt_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
   v: &VariableDeclarationStatement<S, Span, A>,
   f: &mut fmt::Formatter<'_>,
@@ -2502,34 +2545,7 @@ fn fmt_var_decl_stmt_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
     "VariableDeclarationStatement {{ span: {:?}, target: ",
     v.span
   )?;
-  match &v.target {
-    VariableDeclarationTarget::Single(d) => {
-      f.write_str("Single(")?;
-      fmt_var_decl_debug(d, f)?;
-      f.write_str(")")?;
-    }
-    VariableDeclarationTarget::Tuple(t) => {
-      write!(
-        f,
-        "Tuple(VariableDeclarationTuple {{ span: {:?}, declarations: [",
-        t.span
-      )?;
-      for (i, slot) in t.declarations.iter().enumerate() {
-        if i > 0 {
-          f.write_str(", ")?;
-        }
-        match slot {
-          Some(d) => {
-            f.write_str("Some(")?;
-            fmt_var_decl_debug(d, f)?;
-            f.write_str(")")?;
-          }
-          None => f.write_str("None")?,
-        }
-      }
-      f.write_str("] })")?;
-    }
-  }
+  fmt_var_decl_target_debug(&v.target, f)?;
   f.write_str(", initializer: ")?;
   match &v.initializer {
     Some(init) => {
@@ -2542,34 +2558,66 @@ fn fmt_var_decl_stmt_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
   f.write_str(" }")
 }
 
+fn fmt_positional_args_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
+  p: &PositionalArguments<S, Span, A>,
+  f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+  write!(f, "PositionalArguments {{ span: {:?}, args: [", p.span)?;
+  for (i, a) in p.args.iter().enumerate() {
+    if i > 0 {
+      f.write_str(", ")?;
+    }
+    fmt_et_debug(DebugET::Expr(a), f)?;
+  }
+  f.write_str("] }")
+}
+
+fn fmt_named_args_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
+  n: &NamedArguments<S, Span, A>,
+  f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+  write!(f, "NamedArguments {{ span: {:?}, args: [", n.span)?;
+  for (i, a) in n.args.iter().enumerate() {
+    if i > 0 {
+      f.write_str(", ")?;
+    }
+    fmt_et_debug(DebugET::Named(a), f)?;
+  }
+  f.write_str("] }")
+}
+
 fn fmt_call_args_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
   args: &CallArguments<S, Span, A>,
   f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
   match args {
     CallArguments::Positional(p) => {
-      write!(
-        f,
-        "Positional(PositionalArguments {{ span: {:?}, args: [",
-        p.span
-      )?;
-      for (i, a) in p.args.iter().enumerate() {
-        if i > 0 {
-          f.write_str(", ")?;
-        }
-        fmt_et_debug(DebugET::Expr(a), f)?;
-      }
-      f.write_str("] })")
+      f.write_str("Positional(")?;
+      fmt_positional_args_debug(p, f)?;
+      f.write_str(")")
     }
     CallArguments::Named(n) => {
-      write!(f, "Named(NamedArguments {{ span: {:?}, args: [", n.span)?;
-      for (i, a) in n.args.iter().enumerate() {
-        if i > 0 {
-          f.write_str(", ")?;
-        }
-        fmt_et_debug(DebugET::Named(a), f)?;
-      }
-      f.write_str("] })")
+      f.write_str("Named(")?;
+      fmt_named_args_debug(n, f)?;
+      f.write_str(")")
+    }
+  }
+}
+
+fn fmt_for_init_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
+  init: &ForInit<S, Span, A>,
+  f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+  match init {
+    ForInit::VariableDeclaration(v) => {
+      f.write_str("VariableDeclaration(")?;
+      fmt_var_decl_stmt_debug(v, f)?;
+      f.write_str(")")
+    }
+    ForInit::Expression(e) => {
+      f.write_str("Expression(")?;
+      fmt_et_debug(DebugET::Expr(e), f)?;
+      f.write_str(")")
     }
   }
 }
@@ -2722,15 +2770,10 @@ fn fmt_stmt_debug<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
           stack.set_alloc(s.body.alloc());
           write!(f, "For(ForStatement {{ span: {:?}, init: ", s.span)?;
           match &s.init {
-            Some(ForInit::VariableDeclaration(v)) => {
-              f.write_str("Some(VariableDeclaration(")?;
-              fmt_var_decl_stmt_debug(v, f)?;
-              f.write_str("))")?;
-            }
-            Some(ForInit::Expression(e)) => {
-              f.write_str("Some(Expression(")?;
-              fmt_et_debug(DebugET::Expr(e), f)?;
-              f.write_str("))")?;
+            Some(init) => {
+              f.write_str("Some(")?;
+              fmt_for_init_debug(init, f)?;
+              f.write_str(")")?;
             }
             None => f.write_str("None")?,
           }
@@ -2834,5 +2877,65 @@ impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug
 impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug for CallArguments<S, Span, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt_call_args_debug(self, f)
+  }
+}
+
+impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug for PositionalArguments<S, Span, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_positional_args_debug(self, f)
+  }
+}
+
+impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug for NamedArguments<S, Span, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_named_args_debug(self, f)
+  }
+}
+
+impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug for NamedArgument<S, Span, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_et_debug(DebugET::Named(self), f)
+  }
+}
+
+impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug
+  for ParameterDeclaration<S, Span, A>
+{
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_et_debug(DebugET::Param(self), f)
+  }
+}
+
+impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug for VariableDeclaration<S, Span, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_var_decl_debug(self, f)
+  }
+}
+
+impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug
+  for VariableDeclarationTuple<S, Span, A>
+{
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_var_decl_tuple_debug(self, f)
+  }
+}
+
+impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug
+  for VariableDeclarationTarget<S, Span, A>
+{
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_var_decl_target_debug(self, f)
+  }
+}
+
+impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug for ForInit<S, Span, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_for_init_debug(self, f)
+  }
+}
+
+impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug for CatchClause<S, Span, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_stmt_debug(DebugStmt::Catch(self), f)
   }
 }

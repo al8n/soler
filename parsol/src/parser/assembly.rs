@@ -1,8 +1,9 @@
 //! Inline Yul `assembly` statement parsing on the same `Input` and allocator as Solidity.
 //!
-//! Switches the combined lexer's [`State`] to [`State::assembly()`] right before `{` and hands
-//! the same `Input` directly to [`paryul::block`]. `lexsol` tracks brace nesting depth inside
-//! `State` and returns to [`State::solidity()`] automatically when the outermost `}` closes.
+//! Switches the combined lexer's [`State`] via [`State::enter_assembly`] right before `{` and
+//! hands the same `Input` directly to [`paryul::block`]. `lexsol` tracks brace nesting depth
+//! inside `State` and returns to Solidity mode automatically when the outermost `}` closes,
+//! preserving [`State::evm_version`].
 
 use std::vec::Vec;
 
@@ -86,19 +87,21 @@ pub fn inline_assembly<'inp, C: SolContext<'inp>>(
     return Err(inp.unexpected(sol_kind(SolKind::LBrace)));
   }
 
-  inp.set_state(State::assembly());
+  let evm_version = inp.state().evm_version();
+  inp.set_state(inp.state().enter_assembly());
   let body = match paryul::block(inp) {
     Ok(block) => {
-      // On well-formed input, `lexsol` already returned to `State::solidity()` on the outermost
-      // `}`. Restore explicitly if a recovering emitter exited early on an unclosed block.
+      // On well-formed input, `lexsol` already returned to Solidity mode (preserving `evm_version`)
+      // on the outermost `}`. Restore explicitly if a recovering emitter exited early on an
+      // unclosed block.
       if !inp.state().is_solidity() {
-        inp.set_state(State::solidity());
+        inp.set_state(State::solidity().with_evm_version(evm_version));
       }
       block
     }
     Err(Failure::Error(err)) => {
       if !inp.state().is_solidity() {
-        inp.set_state(State::solidity());
+        inp.set_state(State::solidity().with_evm_version(evm_version));
       }
       return Err(Failure::Error(err));
     }

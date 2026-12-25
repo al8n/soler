@@ -133,9 +133,9 @@ fn scan_comment_at(bytes: &[u8], start: usize, limit: usize) -> Option<(usize, C
       while i < limit && bytes[i] != b'\n' && bytes[i] != b'\r' {
         i += 1;
       }
-      // `///` is NatSpec unless followed by another `/` (`////...`).
+      // `///` is NatSpec unless followed by another `/` (`////...`), staying within `i <= limit`.
       let is_natspec =
-        start + 2 < i && bytes[start + 2] == b'/' && bytes.get(start + 3) != Some(&b'/');
+        start + 2 < i && bytes[start + 2] == b'/' && (start + 3 >= i || bytes[start + 3] != b'/');
       let kind = if is_natspec {
         CommentKind::NatSpecLine
       } else {
