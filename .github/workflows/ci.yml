@@ -58,6 +58,7 @@ jobs:
           cargo clippy --workspace --all-features --all-targets -- -D warnings
           cargo clippy -p lexsol --no-default-features -- -D warnings
           cargo clippy -p paryul --no-default-features -- -D warnings
+          cargo clippy -p parsol --no-default-features -- -D warnings
 
   doc:
     name: doc
@@ -111,6 +112,8 @@ jobs:
           cargo check -p paryul --no-default-features --features alloc
           cargo check -p paryul --no-default-features --features alloc,evm
           cargo check -p paryul --no-default-features --features alloc,evm,solidity
+          cargo check -p parsol --no-default-features --features alloc
+          cargo check -p parsol --no-default-features --features alloc,evm
           cargo check --workspace --all-features
 
   test:
@@ -143,6 +146,7 @@ jobs:
         run: |
           cargo test --workspace --all-features
           cargo test -p paryul --no-default-features --features std
+          cargo test -p parsol --no-default-features --features std
           cargo test -p lexsol --no-default-features --features std,yul
           cargo test -p lexsol --no-default-features --features std,solidity
 

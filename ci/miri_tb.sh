@@ -11,3 +11,4 @@ export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbo
 
 cargo miri test --target "$TARGET" -p lexsol --no-default-features --features std,solidity,yul,evm,bytes_1,hipstr_0_8,packvec_0_2
 cargo miri test --target "$TARGET" -p paryul --all-features
+cargo miri test --target "$TARGET" -p parsol --all-features

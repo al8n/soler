@@ -1,0 +1,1024 @@
+#![cfg(any(feature = "std", feature = "alloc"))]
+
+extern crate alloc;
+
+use alloc::{alloc::Global, format, string::ToString, vec::Vec};
+
+use lexsol::{
+  State,
+  sol::ReservedKeyword,
+  tk::{Failure, Fatal, Halt, Input, Limits, Parts, Verbose, parse::parse_in},
+};
+use parsol::{
+  SolFatalContext, SolVerboseContext,
+  ast::{
+    ArrayTypeName, AssignOp, BinaryExpression, BinaryOp, Block, BreakStatement, CallArguments,
+    CommentKind, DataLocation, ElementaryType, ElementaryTypeKind, Expression, Identifier,
+    NewExpression, PostfixOp, StateMutability, Statement, TypeName, UnaryOp,
+    VariableDeclarationTarget, Visibility, comments_in, leading_natspec,
+  },
+  error::{Error, ExpectedConstruct},
+  parse_block, parse_block_in, parse_expression, parse_statement, parse_statement_in,
+  parse_type_name,
+};
+use tokora::{SimpleSpan, span::Spanned};
+
+#[test]
+fn parses_literals_and_string_concatenation() {
+  // Booleans
+  let t = parse_expression("true").expect("true");
+  assert!(t.unwrap_literal_ref().unwrap_bool_ref().value().is_true());
+  let f = parse_expression("false").expect("false");
+  assert!(f.unwrap_literal_ref().unwrap_bool_ref().value().is_false());
+
+  // Numbers with and without denominations
+  let num = parse_expression("1_000.5e2 ether").expect("rational with denom");
+  let n = num.unwrap_literal_ref().unwrap_number_ref();
+  assert_eq!(n.value().data().source_ref(), &"1_000.5e2");
+  assert!(n.denomination().is_some());
+  assert_eq!(num.to_string(), "1_000.5e2 ether");
+
+  let hex = parse_expression("0xff").expect("hex");
+  assert!(
+    hex
+      .unwrap_literal_ref()
+      .unwrap_number_ref()
+      .value()
+      .data()
+      .is_hexadecimal()
+  );
+
+  let days = parse_expression("30 days").expect("days");
+  assert_eq!(days.to_string(), "30 days");
+
+  // Consecutive string literal concatenation per family
+  let reg = parse_expression(r#""hello " "" 'world'"#).expect("regular concat");
+  let s = reg.unwrap_literal_ref().unwrap_string_ref();
+  assert_eq!(s.parts().len(), 3);
+
+  let hex_str = parse_expression(r#"hex"aa" hex'bb'"#).expect("hex concat");
+  assert_eq!(
+    hex_str
+      .unwrap_literal_ref()
+      .unwrap_string_ref()
+      .parts()
+      .len(),
+    2
+  );
+
+  let uni = parse_expression(r#"unicode"a" unicode'b'"#).expect("unicode concat");
+  assert_eq!(
+    uni.unwrap_literal_ref().unwrap_string_ref().parts().len(),
+    2
+  );
+
+  // Different string families must NOT merge into one literal.
+  let mut inp = Input::<SolFatalContext<'_, str>>::new(r#""a" hex"bb""#, Fatal);
+  let first = parsol::literal(&mut inp).expect("first string");
+  assert_eq!(first.unwrap_string_ref().parts().len(), 1);
+  let second = parsol::literal(&mut inp).expect("second hex string");
+  assert_eq!(second.unwrap_string_ref().parts().len(), 1);
+  assert!(inp.is_end().expect("eof"));
+}
+
+#[test]
+fn parses_contextual_keywords_and_rejects_reserved_and_throw() {
+  for kw in [
+    "from",
+    "error",
+    "revert",
+    "global",
+    "transient",
+    "layout",
+    "at",
+    "leave",
+    "_",
+  ] {
+    let expr = parse_expression(kw).expect("contextual keyword is a valid identifier");
+    assert_eq!(expr.unwrap_identifier_ref().source_ref(), &kw);
+  }
+
+  for (kw, expected) in [
+    ("var", ReservedKeyword::Var),
+    ("let", ReservedKeyword::Let),
+    ("switch", ReservedKeyword::Switch),
+    ("case", ReservedKeyword::Case),
+    ("default", ReservedKeyword::Default),
+    ("after", ReservedKeyword::After),
+    ("alias", ReservedKeyword::Alias),
+    ("byte", ReservedKeyword::Byte),
+    ("in", ReservedKeyword::In),
+    ("final", ReservedKeyword::Final),
+    ("static", ReservedKeyword::Static),
+    ("typeof", ReservedKeyword::Typeof),
+  ] {
+    let err = parse_expression(kw).unwrap_err();
+    match err {
+      Failure::Error(Error::Syntax(s)) => {
+        assert_eq!(s.expected(), ExpectedConstruct::ReservedKeyword(expected));
+      }
+      other => panic!("expected ReservedKeyword({expected:?}) for {kw}, got {other:?}"),
+    }
+  }
+
+  let err = parse_statement("uint256 throw = 1;").unwrap_err();
+  match err {
+    Failure::Error(Error::Syntax(s)) => {
+      assert_eq!(s.expected(), ExpectedConstruct::ThrowAsIdentifier);
+    }
+    other => panic!("expected ThrowAsIdentifier, got {other:?}"),
+  }
+}
+
+#[test]
+fn parses_types_and_parameter_lists() {
+  let addr_pay = parse_type_name("address payable").expect("address payable");
+  assert_eq!(
+    addr_pay.unwrap_elementary_ref().kind(),
+    &ElementaryTypeKind::AddressPayable
+  );
+  assert_eq!(addr_pay.to_string(), "address payable");
+
+  let arr = parse_type_name("A.B[2][][3]").expect("multi-dim array");
+  assert_eq!(arr.to_string(), "A.B[2][][3]");
+
+  let map = parse_type_name("mapping(address owner => mapping(uint256 id => bool ok) inner)")
+    .expect("named nested mapping");
+  let m = map.unwrap_mapping_ref();
+  assert_eq!(m.key_name().expect("key name").source_ref(), &"owner");
+  assert_eq!(m.value_name().expect("value name").source_ref(), &"inner");
+  assert_eq!(
+    map.to_string(),
+    "mapping(address owner => mapping(uint256 id => bool ok) inner)"
+  );
+
+  let fty = parse_type_name(
+    "function(uint256 memory x, address payable) external view returns (bool, bytes memory)",
+  )
+  .expect("function type");
+  let f = fty.unwrap_function_ref();
+  assert_eq!(f.parameters().len(), 2);
+  assert_eq!(
+    f.parameters()[0].location().expect("loc").data(),
+    &DataLocation::Memory
+  );
+  assert_eq!(f.visibility().expect("vis").data(), &Visibility::External);
+  assert_eq!(f.mutability().expect("mut").data(), &StateMutability::View);
+  assert_eq!(f.returns().expect("returns").len(), 2);
+  assert_eq!(
+    fty.to_string(),
+    "function(uint256 memory x, address payable) external view returns (bool, bytes memory)"
+  );
+
+  // State mutability on non-address elementary type emits StateMutabilityOnlyOnAddress.
+  let err = parse_type_name("uint256 payable").unwrap_err();
+  match err {
+    Failure::Error(Error::Syntax(s)) => {
+      assert_eq!(
+        s.expected(),
+        ExpectedConstruct::StateMutabilityOnlyOnAddress
+      );
+    }
+    other => panic!("expected StateMutabilityOnlyOnAddress, got {other:?}"),
+  }
+
+  // Empty `returns ()` is rejected by `at_least(1)` -> `TooFew`.
+  let err = parse_type_name("function() returns ()").unwrap_err();
+  assert!(matches!(err, Failure::Error(Error::TooFew(_))));
+
+  // Trailing comma in parameter list is rejected.
+  let err = parse_type_name("function(uint a,)").unwrap_err();
+  assert!(matches!(
+    err,
+    Failure::Error(Error::UnexpectedTrailingSeparator(_))
+  ));
+
+  // Verbose recovery inside parameter list skips unexpected token and keeps valid parameter.
+  let parts = Parts::new_in(Verbose::new_in(Global), Global);
+  let (res, parts) =
+    parse_in::<SolVerboseContext<'_, str>, _>(parsol::type_name, "function(123, uint a)", parts);
+  let recovered = res.expect("recovers parameter list");
+  assert_eq!(recovered.unwrap_function_ref().parameters().len(), 1);
+  assert_eq!(parts.emitter.errors().count(), 1);
+}
+
+#[test]
+fn operator_precedence_and_associativity_match_solc_0_8_39() {
+  // Prefix unary binds ABOVE `**` in solc v0.8.39: `-a ** b` == `(-a) ** b`.
+  let e = parse_expression("-a ** b").expect("-a ** b");
+  let bin = e.unwrap_binary_ref();
+  assert_eq!(*bin.op().data(), BinaryOp::Exp);
+  assert_eq!(*bin.lhs().unwrap_unary_ref().op().data(), UnaryOp::Neg);
+  assert_eq!(bin.rhs().unwrap_identifier_ref().source_ref(), &"b");
+
+  // `a ** -b` == `a ** (-b)`.
+  let e = parse_expression("a ** -b").expect("a ** -b");
+  let bin = e.unwrap_binary_ref();
+  assert_eq!(*bin.op().data(), BinaryOp::Exp);
+  assert_eq!(bin.lhs().unwrap_identifier_ref().source_ref(), &"a");
+  assert_eq!(*bin.rhs().unwrap_unary_ref().op().data(), UnaryOp::Neg);
+
+  // `a ** b ** c` == `a ** (b ** c)` (right-associative).
+  let e = parse_expression("a ** b ** c").expect("right-assoc exp");
+  let bin = e.unwrap_binary_ref();
+  assert_eq!(*bin.op().data(), BinaryOp::Exp);
+  assert_eq!(bin.lhs().unwrap_identifier_ref().source_ref(), &"a");
+  let rhs = bin.rhs().unwrap_binary_ref();
+  assert_eq!(*rhs.op().data(), BinaryOp::Exp);
+  assert_eq!(rhs.lhs().unwrap_identifier_ref().source_ref(), &"b");
+  assert_eq!(rhs.rhs().unwrap_identifier_ref().source_ref(), &"c");
+
+  // `a ** -b ** c` == `a ** ((-b) ** c)`.
+  let e = parse_expression("a ** -b ** c").expect("a ** -b ** c");
+  let outer = e.unwrap_binary_ref();
+  assert_eq!(*outer.op().data(), BinaryOp::Exp);
+  let inner = outer.rhs().unwrap_binary_ref();
+  assert_eq!(*inner.op().data(), BinaryOp::Exp);
+  assert_eq!(*inner.lhs().unwrap_unary_ref().op().data(), UnaryOp::Neg);
+
+  // `-x++` == `-(x++)` and `++x++` == `++(x++)`.
+  let e = parse_expression("-x++").expect("-x++");
+  let u = e.unwrap_unary_ref();
+  assert_eq!(*u.op().data(), UnaryOp::Neg);
+  assert_eq!(
+    *u.operand().unwrap_postfix_ref().op().data(),
+    PostfixOp::Inc
+  );
+
+  let e = parse_expression("++x++").expect("++x++");
+  let u = e.unwrap_unary_ref();
+  assert_eq!(*u.op().data(), UnaryOp::Inc);
+  assert_eq!(
+    *u.operand().unwrap_postfix_ref().op().data(),
+    PostfixOp::Inc
+  );
+
+  // Arithmetic, shifts, bitwise, comparisons, logical left-associativity.
+  let e = parse_expression("a + b * c").expect("a + b * c");
+  assert_eq!(*e.unwrap_binary_ref().op().data(), BinaryOp::Add);
+  assert_eq!(
+    *e.unwrap_binary_ref().rhs().unwrap_binary_ref().op().data(),
+    BinaryOp::Mul
+  );
+
+  let e = parse_expression("a - b - c").expect("left-assoc sub");
+  assert_eq!(*e.unwrap_binary_ref().op().data(), BinaryOp::Sub);
+  assert_eq!(
+    *e.unwrap_binary_ref().lhs().unwrap_binary_ref().op().data(),
+    BinaryOp::Sub
+  );
+
+  let e = parse_expression("a << 1 + 2").expect("add > shift");
+  assert_eq!(*e.unwrap_binary_ref().op().data(), BinaryOp::Shl);
+  assert_eq!(
+    *e.unwrap_binary_ref().rhs().unwrap_binary_ref().op().data(),
+    BinaryOp::Add
+  );
+
+  let e = parse_expression("a & b == c").expect("bitand > eq");
+  assert_eq!(*e.unwrap_binary_ref().op().data(), BinaryOp::Eq);
+  assert_eq!(
+    *e.unwrap_binary_ref().lhs().unwrap_binary_ref().op().data(),
+    BinaryOp::BitAnd
+  );
+
+  let e = parse_expression("a == b && c != d || e").expect("logical ladder");
+  assert_eq!(*e.unwrap_binary_ref().op().data(), BinaryOp::Or);
+  assert_eq!(
+    *e.unwrap_binary_ref().lhs().unwrap_binary_ref().op().data(),
+    BinaryOp::And
+  );
+
+  // Conditional `?:` and assignments share the lowest right-associative level.
+  let e = parse_expression("a = b ? c : d").expect("assign of cond");
+  assert_eq!(*e.unwrap_assign_ref().op().data(), AssignOp::Assign);
+  assert!(e.unwrap_assign_ref().rhs().is_conditional());
+
+  let e = parse_expression("a ? b : c = d").expect("cond else assign");
+  let c = e.unwrap_conditional_ref();
+  assert_eq!(c.condition().unwrap_identifier_ref().source_ref(), &"a");
+  assert_eq!(c.then_branch().unwrap_identifier_ref().source_ref(), &"b");
+  assert_eq!(
+    *c.else_branch().unwrap_assign_ref().op().data(),
+    AssignOp::Assign
+  );
+
+  let e = parse_expression("a ? b = x : c = y").expect("cond both assign");
+  let c = e.unwrap_conditional_ref();
+  assert!(c.then_branch().is_assign());
+  assert!(c.else_branch().is_assign());
+
+  let e = parse_expression("a ? b ? c : d : e").expect("nested cond");
+  assert!(e.unwrap_conditional_ref().then_branch().is_conditional());
+
+  let e = parse_expression("a = b += c *= d").expect("right-assoc assign");
+  assert_eq!(*e.unwrap_assign_ref().op().data(), AssignOp::Assign);
+  let r1 = e.unwrap_assign_ref().rhs().unwrap_assign_ref();
+  assert_eq!(*r1.op().data(), AssignOp::AddAssign);
+  let r2 = r1.rhs().unwrap_assign_ref();
+  assert_eq!(*r2.op().data(), AssignOp::MulAssign);
+
+  // Unary `+` is disallowed in Solidity 0.8.
+  let err = parse_expression("+1").unwrap_err();
+  match err {
+    Failure::Error(Error::Syntax(s)) => {
+      assert_eq!(s.expected(), ExpectedConstruct::UnaryPlusDisallowed);
+    }
+    other => panic!("expected UnaryPlusDisallowed, got {other:?}"),
+  }
+
+  // Chaining postfix `++`/`--` or attaching LHS postfixes after `++` is rejected.
+  assert!(parse_expression("x++++").is_err());
+  assert!(parse_expression("x++[0]").is_err());
+  assert!(parse_expression("(x++)[0]").is_ok());
+}
+
+#[test]
+fn parses_postfix_calls_options_slices_tuples_arrays_new_payable_type() {
+  let e = parse_expression("foo{value: 1 ether, gas: 5000}(x, y)").expect("call options + call");
+  let call = e.unwrap_call_ref();
+  let opts = call.callee().unwrap_call_options_ref();
+  assert_eq!(opts.options().len(), 2);
+  assert_eq!(opts.options()[0].name().source_ref(), &"value");
+  assert_eq!(opts.options()[1].name().source_ref(), &"gas");
+  match call.arguments() {
+    CallArguments::Positional(p) => assert_eq!(p.args().len(), 2),
+    other => panic!("expected positional args, got {other:?}"),
+  }
+
+  let named = parse_expression("f({a: 1, b: 2})").expect("named args");
+  match named.unwrap_call_ref().arguments() {
+    CallArguments::Named(n) => {
+      assert_eq!(n.args().len(), 2);
+      assert_eq!(n.args()[0].name().source_ref(), &"a");
+    }
+    other => panic!("expected named args, got {other:?}"),
+  }
+  assert!(parse_expression("f({})").is_ok());
+
+  let member_addr = parse_expression("fnRef.address").expect("member .address");
+  assert_eq!(
+    member_addr.unwrap_member_access_ref().member().source_ref(),
+    &"address"
+  );
+
+  for (src, has_start, has_end) in [
+    ("arr[1:2]", true, true),
+    ("arr[:2]", false, true),
+    ("arr[1:]", true, false),
+    ("arr[:]", false, false),
+  ] {
+    let slice = parse_expression(src).expect(src);
+    let r = slice.unwrap_index_range_access_ref();
+    assert_eq!(r.start().is_some(), has_start, "{src}");
+    assert_eq!(r.end().is_some(), has_end, "{src}");
+  }
+
+  let new_arr = parse_expression("new uint256[](n)").expect("new array");
+  assert!(new_arr.unwrap_call_ref().callee().is_new());
+
+  let pay = parse_expression("payable(msg.sender)").expect("payable(x)");
+  assert_eq!(
+    pay
+      .unwrap_call_ref()
+      .callee()
+      .unwrap_elementary_type_ref()
+      .kind(),
+    &ElementaryTypeKind::AddressPayable
+  );
+  assert!(parse_expression("payable").is_err());
+
+  let ty_max = parse_expression("type(uint256).max").expect("type(uint256).max");
+  let ma = ty_max.unwrap_member_access_ref();
+  assert_eq!(ma.member().source_ref(), &"max");
+  assert_eq!(
+    ma.object()
+      .unwrap_call_ref()
+      .callee()
+      .unwrap_identifier_ref()
+      .source_ref(),
+    &"type"
+  );
+
+  assert_eq!(
+    parse_expression("()")
+      .unwrap()
+      .unwrap_tuple_ref()
+      .elements()
+      .len(),
+    0
+  );
+  assert_eq!(
+    parse_expression("(a)")
+      .unwrap()
+      .unwrap_tuple_ref()
+      .elements()
+      .len(),
+    1
+  );
+  let t2 = parse_expression("(a,)").unwrap();
+  let t2_elems = t2.unwrap_tuple_ref().elements();
+  assert_eq!(t2_elems.len(), 2);
+  assert!(t2_elems[0].is_some() && t2_elems[1].is_none());
+
+  let t3 = parse_expression("(, a, , b)").unwrap();
+  let t3_elems = t3.unwrap_tuple_ref().elements();
+  assert_eq!(t3_elems.len(), 4);
+  assert!(
+    t3_elems[0].is_none()
+      && t3_elems[1].is_some()
+      && t3_elems[2].is_none()
+      && t3_elems[3].is_some()
+  );
+
+  assert_eq!(
+    parse_expression("[]")
+      .unwrap()
+      .unwrap_inline_array_ref()
+      .elements()
+      .len(),
+    0
+  );
+  assert_eq!(
+    parse_expression("[1, 2, 3]")
+      .unwrap()
+      .unwrap_inline_array_ref()
+      .elements()
+      .len(),
+    3
+  );
+  assert!(matches!(
+    parse_expression("[1, , 2]").unwrap_err(),
+    Failure::Error(Error::MissingElement(_))
+  ));
+  assert!(matches!(
+    parse_expression("[, 1]").unwrap_err(),
+    Failure::Error(Error::UnexpectedLeadingSeparator(_))
+  ));
+  assert!(matches!(
+    parse_expression("[1,]").unwrap_err(),
+    Failure::Error(Error::UnexpectedTrailingSeparator(_))
+  ));
+}
+
+#[test]
+fn parses_all_statements_try_catch_emit_revert_and_modifier_placeholder() {
+  let src = r#"{
+    uint256 x = 1;
+    unchecked {
+      x += 2;
+    }
+    if (x > 1) {
+      x--;
+    } else {
+      x++;
+    }
+    while (x > 0) {
+      x--;
+      continue;
+    }
+    do {
+      break;
+    } while (false);
+    for (uint256 i = 0; i < 3; i++) {
+      x += i;
+    }
+    for (;;) break;
+    emit Transfer(from, to, x);
+    revert CustomError(x);
+    revert("plain call");
+    throw;
+    try token.transfer{gas: 5000}(to, x) returns (bool ok) {
+      return ok;
+    } catch Error(string memory reason) {
+      revert Wrapped(reason);
+    } catch Error() {
+      return;
+    } catch (bytes memory raw) {
+      emit Failed(raw);
+    } catch {
+      return;
+    }
+  }"#;
+
+  let block = parse_block(src).expect("full statement block");
+  assert_eq!(block.statements().len(), 12);
+  assert!(block.statements()[0].is_variable_declaration());
+  assert!(block.statements()[1].unwrap_block_ref().is_unchecked());
+  assert!(block.statements()[2].is_if());
+  assert!(block.statements()[3].is_while());
+  assert!(block.statements()[4].is_do_while());
+  assert!(block.statements()[5].is_for());
+  assert!(block.statements()[6].is_for());
+  assert!(block.statements()[7].is_emit());
+  assert!(block.statements()[8].is_revert());
+  assert!(block.statements()[9].is_expression());
+  assert!(block.statements()[10].is_throw());
+  let try_stmt = block.statements()[11].unwrap_try_ref();
+  assert!(try_stmt.returns().is_some());
+  assert_eq!(try_stmt.catches().len(), 4);
+  assert!(try_stmt.catches()[0].error_name().is_some());
+  assert!(
+    try_stmt.catches()[1]
+      .parameters()
+      .expect("Error()")
+      .is_empty()
+  );
+  assert!(try_stmt.catches()[2].error_name().is_none());
+  assert!(try_stmt.catches()[3].parameters().is_none());
+
+  // Display round-trip reparses identically.
+  let printed = block.to_string();
+  let reparsed = parse_block(printed.as_str()).expect("printed Solidity block must reparse");
+  assert_eq!(reparsed.to_string(), printed);
+
+  // `unchecked` is disallowed directly as a single-statement `if` body.
+  let err = parse_statement("if (c) unchecked { x++; }").unwrap_err();
+  match err {
+    Failure::Error(Error::Syntax(s)) => {
+      assert_eq!(s.expected(), ExpectedConstruct::UncheckedOnlyInBlock);
+    }
+    other => panic!("expected UncheckedOnlyInBlock, got {other:?}"),
+  }
+
+  // `try` without any `catch` fails with `CatchClause`; `catch ()` fails with `TooFew`.
+  assert!(matches!(
+    parse_statement("try f() { }").unwrap_err(),
+    Failure::Error(Error::Syntax(s)) if s.expected() == ExpectedConstruct::CatchClause
+  ));
+  assert!(matches!(
+    parse_statement("try f() {} catch () {}").unwrap_err(),
+    Failure::Error(Error::TooFew(_))
+  ));
+
+  // Modifier placeholder `_;` vs ordinary expression statement outside modifier.
+  let outside = parse_statement("_;").expect("outside modifier");
+  assert!(outside.is_expression());
+  let outside_assign = parse_statement("_ = 2;").expect("_ assignment");
+  assert!(outside_assign.is_expression());
+
+  let mut inp = Input::<SolFatalContext<'_, str>>::new("{ _; }", Fatal);
+  let mblock = parsol::modifier_block(&mut inp).expect("modifier block");
+  assert_eq!(mblock.statements().len(), 1);
+  assert!(mblock.statements()[0].is_placeholder());
+}
+
+#[test]
+fn single_pass_index_accessed_path_disambiguation() {
+  // Variable declaration with dotted path and multi-dimensional array indices.
+  let decl = parse_statement("a.b[0][1] memory x = y;").expect("decl");
+  let vd = decl.unwrap_variable_declaration_ref();
+  let single = vd.target().unwrap_single_ref();
+  assert_eq!(single.name().source_ref(), &"x");
+  assert_eq!(single.ty().to_string(), "a.b[0][1]");
+  assert_eq!(
+    single.location().expect("loc").data(),
+    &DataLocation::Memory
+  );
+  assert!(vd.initializer().is_some());
+
+  // Expression statement with identical dotted + indexed prefix.
+  let expr = parse_statement("a.b[0][1] = 2;").expect("expr assign");
+  let assign = expr
+    .unwrap_expression_ref()
+    .expression()
+    .unwrap_assign_ref();
+  assert_eq!(*assign.op().data(), AssignOp::Assign);
+  assert_eq!(assign.lhs().to_string(), "a.b[0][1]");
+
+  // Continuation with `.c(1)` and `++` after IndexAccessedPath.
+  let call = parse_statement("a.b[0].c(1);").expect("iap + member call");
+  assert!(call.unwrap_expression_ref().expression().is_call());
+  let inc = parse_statement("a.b[0]++;").expect("iap + postfix ++");
+  assert!(inc.unwrap_expression_ref().expression().is_postfix());
+
+  // Tuple variable declaration vs tuple assignment with leading empty slots & IndexAccessedPath.
+  let tdecl = parse_statement("(, a.b[0] memory x, , uint256 y) = f();").expect("tuple decl");
+  let slots = match tdecl.unwrap_variable_declaration_ref().target() {
+    VariableDeclarationTarget::Tuple(t) => t.declarations(),
+    other => panic!("expected tuple target, got {other:?}"),
+  };
+  assert_eq!(slots.len(), 4);
+  assert!(slots[0].is_none() && slots[1].is_some() && slots[2].is_none() && slots[3].is_some());
+
+  let texpr = parse_statement("(, a.b[0], , y) = f();").expect("tuple expr assign");
+  let lhs_tuple = texpr
+    .unwrap_expression_ref()
+    .expression()
+    .unwrap_assign_ref()
+    .lhs()
+    .unwrap_tuple_ref();
+  assert_eq!(lhs_tuple.elements().len(), 4);
+
+  let paren_arith = parse_statement("(a.b[0] + 1) * 2;").expect("paren arith");
+  assert_eq!(
+    *paren_arith
+      .unwrap_expression_ref()
+      .expression()
+      .unwrap_binary_ref()
+      .op()
+      .data(),
+    BinaryOp::Mul
+  );
+
+  // `address payable[] memory addrs;`
+  let ap_arr = parse_statement("address payable[] memory addrs;").expect("address payable[]");
+  assert_eq!(
+    ap_arr
+      .unwrap_variable_declaration_ref()
+      .target()
+      .unwrap_single_ref()
+      .ty()
+      .to_string(),
+    "address payable[]"
+  );
+
+  // Slice syntax in a declaration emits `ArrayLengthExpression`, while as expression it succeeds.
+  let slice_expr = parse_statement("a.b[1:2];").expect("slice expr");
+  assert!(
+    slice_expr
+      .unwrap_expression_ref()
+      .expression()
+      .is_index_range_access()
+  );
+  let err = parse_statement("a.b[1:2] x;").unwrap_err();
+  assert!(matches!(
+    err,
+    Failure::Error(Error::Syntax(s)) if s.expected() == ExpectedConstruct::ArrayLengthExpression
+  ));
+
+  // `a.address;` is valid as a member expression, rejected as a type path `a.address x;`.
+  let addr_expr = parse_statement("a.address;").expect("a.address;");
+  assert!(
+    addr_expr
+      .unwrap_expression_ref()
+      .expression()
+      .is_member_access()
+  );
+  assert!(parse_statement("a.address x;").is_err());
+}
+
+#[test]
+fn index_accessed_path_scales_linearly_on_nested_indices() {
+  let n1: usize = if cfg!(miri) { 100 } else { 1_000 };
+  let n2: usize = n1 * 2;
+
+  let make_chain = |n: usize, tail: &str| {
+    let mut s = alloc::string::String::with_capacity(1 + n * 3 + tail.len());
+    s.push('a');
+    for _ in 0..n {
+      s.push_str("[0]");
+    }
+    s.push_str(tail);
+    s
+  };
+
+  let decl_1 = make_chain(n1, " x;");
+  let decl_2 = make_chain(n2, " x;");
+  let expr_1 = make_chain(n1, " = 1;");
+  let expr_2 = make_chain(n2, " = 1;");
+
+  let measure = |src: &str| -> (Statement<&str>, usize) {
+    let mut inp = Input::<SolFatalContext<'_, str>>::new(src, Fatal);
+    let stmt = parsol::statement(&mut inp).expect("nested index statement");
+    assert!(inp.is_end().expect("eof"));
+    (stmt, inp.spent())
+  };
+
+  let (s_d1, spent_d1) = measure(&decl_1);
+  let (s_d2, spent_d2) = measure(&decl_2);
+  assert!(s_d1.is_variable_declaration());
+  assert!(s_d2.is_variable_declaration());
+  assert_eq!(
+    spent_d2 - spent_d1,
+    3 * (n2 - n1),
+    "declaration index chain must read exactly 3 tokens per `[0]` with zero backtracking"
+  );
+
+  let (s_e1, spent_e1) = measure(&expr_1);
+  let (s_e2, spent_e2) = measure(&expr_2);
+  assert!(s_e1.is_expression());
+  assert!(s_e2.is_expression());
+  assert_eq!(
+    spent_e2 - spent_e1,
+    3 * (n2 - n1),
+    "expression index chain must read exactly 3 tokens per `[0]` with zero backtracking"
+  );
+
+  // Tuple forms also stay strictly linear.
+  let tdecl_2 = format!("(, {}) = f();", make_chain(n2, " x"));
+  let texpr_2 = format!("(, {}) = f();", make_chain(n2, ""));
+  let (s_td, spent_td) = measure(&tdecl_2);
+  let (s_te, spent_te) = measure(&texpr_2);
+  assert!(s_td.is_variable_declaration());
+  assert!(s_te.is_expression());
+  assert!(spent_td < 4 * n2 + 32, "tuple decl spent={spent_td}");
+  assert!(spent_te < 4 * n2 + 32, "tuple expr spent={spent_te}");
+}
+
+#[test]
+fn inline_assembly_shares_one_input_and_one_tree() {
+  let src = r#"{
+    uint256 x = 1;
+    assembly {
+      let y := add(x, 2)
+      if y {
+        mstore(0, y)
+      }
+    }
+    assembly "evmasm" ("memory-safe") {
+      function f(a) -> b {
+        b := a
+      }
+      let z := f(x)
+    }
+    x = x + 3;
+    return x;
+  }"#;
+
+  let mut inp = Input::<SolFatalContext<'_, str>>::new(src, Fatal);
+  let block = parsol::block(&mut inp).expect("Solidity + inline Yul block");
+  assert_eq!(inp.state(), &State::solidity());
+  assert!(inp.is_end().expect("eof"));
+
+  assert_eq!(block.statements().len(), 5);
+  assert!(block.statements()[0].is_variable_declaration());
+
+  let asm1 = block.statements()[1].unwrap_inline_assembly_ref();
+  assert!(asm1.dialect().is_none());
+  assert!(asm1.flags().is_empty());
+  assert_eq!(asm1.body().statements().len(), 2);
+
+  let asm2 = block.statements()[2].unwrap_inline_assembly_ref();
+  assert_eq!(
+    asm2.dialect().expect("dialect").data().source_ref(),
+    &"\"evmasm\""
+  );
+  assert_eq!(asm2.flags().len(), 1);
+  assert_eq!(asm2.flags()[0].data().source_ref(), &"\"memory-safe\"");
+  assert_eq!(asm2.body().statements().len(), 2);
+
+  assert!(block.statements()[3].is_expression());
+  assert!(block.statements()[4].is_return());
+
+  // Display round-trip reparses both Solidity and embedded Yul identically.
+  let printed = block.to_string();
+  let reparsed = parse_block(printed.as_str()).expect("round-trip with assembly");
+  assert_eq!(reparsed.to_string(), printed);
+
+  // Unsupported dialect, empty flags, non-string flags.
+  assert!(matches!(
+    parse_statement(r#"assembly "other" {}"#).unwrap_err(),
+    Failure::Error(Error::Syntax(s)) if s.expected() == ExpectedConstruct::UnsupportedAssemblyDialect
+  ));
+  assert!(matches!(
+    parse_statement("assembly () {}").unwrap_err(),
+    Failure::Error(Error::TooFew(_))
+  ));
+  assert!(matches!(
+    parse_statement("assembly (123) {}").unwrap_err(),
+    Failure::Error(Error::Syntax(s)) if s.expected() == ExpectedConstruct::AssemblyFlag
+  ));
+
+  // Embedded Yul diagnostics surface directly on `parsol::Error`.
+  #[cfg(feature = "evm")]
+  {
+    let err = parse_statement("assembly { let add := 1 }").unwrap_err();
+    assert!(matches!(
+      err,
+      Failure::Error(Error::YulInvalidVariableName(_))
+    ));
+  }
+
+  // Recovering from an error inside a block after a malformed `assembly ;` restores Solidity mode.
+  let (res, parts) = parse_block_in("{ assembly ; uint256 z = 1; }", Global);
+  let b = res.expect("recovers block");
+  assert_eq!(b.statements().len(), 1);
+  assert!(b.statements()[0].is_variable_declaration());
+  assert!(parts.emitter.errors().count() >= 1);
+}
+
+#[test]
+fn natspec_and_comments_reachability_zero_alloc() {
+  let src = concat!(
+    "{\n",
+    "  /// detached old doc\n",
+    "\n",
+    "  /// first attached line\n",
+    "  /// second attached line\n",
+    "  uint256 a = 1;\n",
+    "  //// not natspec (four slashes)\n",
+    "  /** block natspec */\n",
+    "  uint256 b = 2;\n",
+    "  /**/ /*** not natspec */\n",
+    "  uint256 c = 3;\n",
+    "}\n",
+  );
+
+  let block = parse_block(src).expect("commented block");
+  assert_eq!(block.statements().len(), 3);
+  let s0 = block.statements()[0].span();
+  let s1 = block.statements()[1].span();
+  let s2 = block.statements()[2].span();
+
+  // Leading NatSpec before statement 0 skips the blank-line-separated detached doc.
+  let ns0: Vec<_> = leading_natspec(src, 1, s0.start()).collect();
+  assert_eq!(ns0.len(), 2);
+  assert_eq!(ns0[0].kind(), CommentKind::NatSpecLine);
+  assert_eq!(*ns0[0].raw_ref(), "/// first attached line");
+  assert_eq!(*ns0[1].raw_ref(), "/// second attached line");
+
+  // All comments in gap between s0 and s1 include `////` (Line) and `/** ... */` (NatSpecBlock).
+  let gap01: Vec<_> = comments_in(src, SimpleSpan::new(s0.end() + 1, s1.start())).collect();
+  assert_eq!(gap01.len(), 2);
+  assert_eq!(gap01[0].kind(), CommentKind::Line);
+  assert_eq!(gap01[1].kind(), CommentKind::NatSpecBlock);
+
+  // Leading NatSpec before s1 yields only `/** block natspec */`.
+  let ns1: Vec<_> = leading_natspec(src, s0.end() + 1, s1.start()).collect();
+  assert_eq!(ns1.len(), 1);
+  assert_eq!(*ns1[0].raw_ref(), "/** block natspec */");
+
+  // `/**/` and `/*** ... */` are regular block comments, NOT NatSpec.
+  let ns2: Vec<_> = leading_natspec(src, s1.end() + 1, s2.start()).collect();
+  assert!(ns2.is_empty());
+  let gap12: Vec<_> = comments_in(src, SimpleSpan::new(s1.end() + 1, s2.start())).collect();
+  assert_eq!(gap12.len(), 2);
+  assert_eq!(gap12[0].kind(), CommentKind::Block);
+  assert_eq!(gap12[1].kind(), CommentKind::Block);
+
+  // Works identically over `&[u8]`.
+  let ns0_bytes: Vec<_> = leading_natspec(src.as_bytes(), 1, s0.start()).collect();
+  assert_eq!(ns0_bytes.len(), 2);
+  assert_eq!(
+    *ns0_bytes[0].raw_ref(),
+    b"/// first attached line".as_slice()
+  );
+}
+
+#[test]
+fn supports_all_source_text_backings() {
+  let src = "{ uint256 x = 1; assembly { let y := x } return x; }";
+
+  let b_str = parse_block(src).expect("str");
+  assert_eq!(b_str.to_string(), src);
+
+  let b_bytes = parse_block(src.as_bytes()).expect("&[u8]");
+  assert_eq!(b_bytes.statements().len(), 3);
+
+  #[cfg(feature = "bytes_1")]
+  {
+    let b = bytes_1::Bytes::from_static(src.as_bytes());
+    let parsed = parse_block(&b).expect("bytes::Bytes");
+    assert_eq!(parsed.statements().len(), 3);
+  }
+
+  #[cfg(feature = "hipstr_0_8")]
+  {
+    let hs = hipstr_0_8::HipStr::borrowed(src);
+    let parsed = parse_block(&hs).expect("HipStr");
+    assert_eq!(parsed.to_string(), src);
+
+    let hb = hipstr_0_8::HipByt::borrowed(src.as_bytes());
+    let parsed2 = parse_block(&hb).expect("HipByt");
+    assert_eq!(parsed2.statements().len(), 3);
+  }
+
+  #[cfg(feature = "packvec_0_2")]
+  {
+    let uv = packvec_0_2::Utf8Vec::copy_from_str(src);
+    let parsed = parse_block(&uv).expect("packvec Utf8Vec");
+    assert_eq!(parsed.to_string(), src);
+
+    let bv = packvec_0_2::Vec::copy_from_slice(src.as_bytes());
+    let parsed2 = parse_block(&bv).expect("packvec Vec<u8>");
+    assert_eq!(parsed2.statements().len(), 3);
+  }
+}
+
+#[test]
+fn deep_trees_compare_format_and_drop_without_stack_overflow() {
+  const DEPTH: usize = if cfg!(miri) { 400 } else { 50_000 };
+  let span = SimpleSpan::new(0, 1);
+
+  // 1) Deeply nested `Block`s.
+  let make_deep_block = || {
+    let mut b: Block<&str> = Block::new(
+      span,
+      false,
+      alloc::vec![Statement::Break(BreakStatement::new(span))],
+    );
+    for _ in 0..DEPTH {
+      b = Block::new(span, false, alloc::vec![Statement::Block(b)]);
+    }
+    b
+  };
+  let b1 = make_deep_block();
+  let b2 = make_deep_block();
+  assert_eq!(b1, b2);
+  assert!(format!("{b1}").len() > DEPTH * 2);
+  assert!(format!("{b1:?}").len() > DEPTH * 10);
+  drop(b1);
+  drop(b2);
+
+  // 2) Deeply nested `BinaryExpression`s.
+  let make_deep_expr = || {
+    let mut e: Expression<&str> = Expression::Identifier(Identifier::from_parts(span, "x"));
+    for _ in 0..DEPTH {
+      let leaf = Expression::Identifier(Identifier::from_parts(span, "y"));
+      e = Expression::Binary(BinaryExpression::new(
+        span,
+        alloc::boxed::Box::new(leaf),
+        Spanned::new(span, BinaryOp::Add),
+        alloc::boxed::Box::new(e),
+      ));
+    }
+    e
+  };
+  let e1 = make_deep_expr();
+  let e2 = make_deep_expr();
+  assert_eq!(e1, e2);
+  assert!(format!("{e1}").len() > DEPTH * 3);
+  assert!(format!("{e1:?}").len() > DEPTH * 10);
+  drop(e1);
+  drop(e2);
+
+  // 3) Deeply alternating `Expression::New` <-> `TypeName::Array` (cross-type cycle!).
+  let make_deep_new_array = || {
+    let mut e: Expression<&str> = Expression::Identifier(Identifier::from_parts(span, "n"));
+    for _ in 0..DEPTH {
+      let base = TypeName::Elementary(ElementaryType::new(span, ElementaryTypeKind::Bool));
+      let arr = TypeName::Array(ArrayTypeName::new(
+        span,
+        alloc::boxed::Box::new(base),
+        Some(alloc::boxed::Box::new(e)),
+      ));
+      e = Expression::New(NewExpression::new(span, alloc::boxed::Box::new(arr)));
+    }
+    e
+  };
+  let n1 = make_deep_new_array();
+  let n2 = make_deep_new_array();
+  assert_eq!(n1, n2);
+  assert!(format!("{n1}").len() > DEPTH * 8);
+  assert!(format!("{n1:?}").len() > DEPTH * 10);
+  drop(n1);
+  drop(n2);
+}
+
+#[test]
+fn limits_and_incomplete_streaming_stop_cleanly() {
+  // Depth limit trips `Halt::Depth`.
+  let deep_parens = "((((((((((1))))))))))";
+  let mut inp = Input::<SolFatalContext<'_, str>>::with(
+    deep_parens,
+    State::solidity(),
+    Fatal,
+    Limits::DEFAULT.with_levels(4),
+  );
+  assert!(matches!(
+    parsol::expression(&mut inp),
+    Err(Failure::Halt(Halt::Depth { .. }))
+  ));
+
+  // Item budget trips `Halt::Budget`.
+  let mut inp = Input::<SolFatalContext<'_, str>>::with(
+    "1 + 2 + 3 + 4 + 5",
+    State::solidity(),
+    Fatal,
+    Limits::DEFAULT.with_items(4),
+  );
+  assert!(matches!(
+    parsol::expression(&mut inp),
+    Err(Failure::Halt(Halt::Budget { .. }))
+  ));
+
+  // Incomplete streaming source stops with `Halt::Incomplete` in both Solidity and `assembly`.
+  let mut inp = Input::<SolFatalContext<'_, str>>::with(
+    "a + ",
+    State::solidity(),
+    Fatal,
+    Limits::DEFAULT.with_is_final(false),
+  );
+  assert!(matches!(
+    parsol::expression(&mut inp),
+    Err(Failure::Halt(Halt::Incomplete { .. }))
+  ));
+
+  let mut inp = Input::<SolFatalContext<'_, str>>::with(
+    "assembly { let x := ",
+    State::solidity(),
+    Fatal,
+    Limits::DEFAULT.with_is_final(false),
+  );
+  assert!(matches!(
+    parsol::statement(&mut inp),
+    Err(Failure::Halt(Halt::Incomplete { .. }))
+  ));
+  assert!(inp.state().is_assembly());
+
+  // Convenience `parse_statement_in` works with `Verbose`.
+  let (res, parts) = parse_statement_in("uint256 x = 42;", Global);
+  assert!(res.is_ok());
+  assert_eq!(parts.emitter.errors().count(), 0);
+}

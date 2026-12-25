@@ -109,7 +109,7 @@ fn statement_inner<'inp, C: SolContext<'inp>>(
       SolKind::Do => do_while_statement(inp, inside_modifier),
       SolKind::For => for_statement(inp, inside_modifier),
       SolKind::Try => try_statement(inp, inside_modifier),
-      SolKind::Assembly => Err(syntax_err(inp, ExpectedConstruct::Statement)?),
+      SolKind::Assembly => super::assembly::inline_assembly(inp).map(Statement::InlineAssembly),
       SolKind::Continue => {
         let span = inp.take();
         inp.expect(sol_kind(SolKind::Semicolon))?;

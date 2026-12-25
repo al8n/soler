@@ -1,5 +1,6 @@
 //! Solidity grammar productions parameterized by a single [`SolContext`] bound.
 
+mod assembly;
 mod expr;
 mod literals;
 mod stmt;
@@ -26,6 +27,7 @@ use crate::{
   error::{ExpectedConstruct, SyntaxError},
 };
 
+pub use assembly::inline_assembly;
 pub use expr::expression;
 pub use literals::{literal, try_literal};
 pub use stmt::{block, modifier_block, modifier_statement, statement};
