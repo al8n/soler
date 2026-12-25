@@ -472,7 +472,37 @@ mod evm {
     "gaslimit",
     "basefee",
     "blobbasefee",
+    "slotnum",
   );
+
+  impl<S> EvmBuiltinFunction<S> {
+    /// Returns the earliest [`EvmVersion`](crate::EvmVersion) in which `solc` reserves this
+    /// built-in as a Yul instruction rather than an ordinary identifier.
+    ///
+    /// Built-ins without a version exception in `solc` return
+    /// [`EvmVersion::Homestead`](crate::EvmVersion::Homestead).
+    #[cfg_attr(not(tarpaulin), inline(always))]
+    pub const fn min_evm_version(&self) -> crate::EvmVersion {
+      match self {
+        Self::Basefee(_) => crate::EvmVersion::London,
+        Self::Prevrandao(_) => crate::EvmVersion::Paris,
+        Self::Blobhash(_)
+        | Self::Blobbasefee(_)
+        | Self::Mcopy(_)
+        | Self::Tload(_)
+        | Self::Tstore(_) => crate::EvmVersion::Cancun,
+        Self::Clz(_) => crate::EvmVersion::Osaka,
+        Self::Slotnum(_) => crate::EvmVersion::Amsterdam,
+        _ => crate::EvmVersion::Homestead,
+      }
+    }
+
+    /// Returns `true` if this built-in is reserved as a Yul instruction in `version`.
+    #[cfg_attr(not(tarpaulin), inline(always))]
+    pub const fn is_active_in(&self, version: crate::EvmVersion) -> bool {
+      (version as u8) >= (self.min_evm_version() as u8)
+    }
+  }
 
   impl EvmBuiltinFunction {
     /// Matches an ASCII byte slice to its unit [`EvmBuiltinFunction`], if any.
@@ -550,6 +580,7 @@ mod evm {
           b"invalid" => Self::INVALID,
           b"chainid" => Self::CHAINID,
           b"basefee" => Self::BASEFEE,
+          b"slotnum" => Self::SLOTNUM,
           _ => return None,
         },
         8 => match bytes {

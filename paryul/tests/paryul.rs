@@ -159,6 +159,21 @@ fn evm_builtin_in_call_and_following_path_segment_vs_leading_path_segment() {
   let errs: Vec<_> = parts.emitter.errors().collect();
   assert_eq!(errs.len(), 1);
   assert!(errs[0].1.is_invalid_path_segment());
+
+  // Version-gated built-in `mcopy`: valid Yul function name on London, invalid on default Osaka.
+  let mcopy_src = "{ function mcopy(a, b) -> c { c := a } }";
+  let london = lexsol::State::yul().with_evm_version(lexsol::EvmVersion::London);
+  let mut inp =
+    Input::<YulFatalContext<'_, str>>::with(mcopy_src, london, lexsol::tk::Fatal, Limits::DEFAULT);
+  let b = paryul::block(&mut inp).expect("mcopy is an identifier on London");
+  assert_eq!(b.statements().len(), 1);
+
+  let err = parse_block(mcopy_src).unwrap_err();
+  assert!(matches!(
+    err,
+    Failure::Error(Error::InvalidFunctionName(ref e))
+      if matches!(e.data(), InvalidIdentifierData::EvmBuiltinFunction(lexsol::yul::EvmBuiltinFunction::MCOPY))
+  ));
 }
 
 #[test]
@@ -282,17 +297,52 @@ fn switch_and_delimiter_error_diagnostics() {
 }
 
 #[test]
+#[ignore = "next pin: tokora reports trailing separator before unclosed delimiter"]
+fn trailing_comma_before_eof_reports_trailing_separator_first() {
+  let err = parse_expression("f(1,").unwrap_err();
+  assert!(matches!(
+    err,
+    Failure::Error(Error::UnexpectedTrailingSeparator(_))
+  ));
+
+  let parts = Parts::new_in(Verbose::new_in(std::alloc::Global), std::alloc::Global);
+  let (res, parts) = parse_in::<YulVerboseContext<'_, str>, _>(paryul::expression, "f(1,", parts);
+  assert!(res.is_ok());
+  let errs: Vec<_> = parts.emitter.errors().collect();
+  assert_eq!(errs.len(), 2);
+  assert!(errs[0].1.is_unexpected_trailing_separator());
+  assert!(errs[1].1.is_unclosed());
+}
+
+#[test]
+#[ignore = "next pin: tokora reports missing separator before element diagnostic"]
+fn missing_comma_before_invalid_param_reports_missing_separator_first() {
+  let (res, parts) = parse_block_in("{ function f(a if) {} }", std::alloc::Global);
+  assert!(res.is_ok());
+  let errs: Vec<_> = parts.emitter.errors().collect();
+  assert_eq!(errs.len(), 2);
+  assert!(errs[0].1.is_missing_separator());
+  assert!(errs[1].1.is_invalid_variable_name());
+}
+
+#[test]
 fn limits_depth_budget_and_incomplete_halt_cleanly() {
   // Depth limit on nested blocks
   let deep = "{ { { { } } } }";
   let limits = Limits::DEFAULT.with_levels(2);
-  let mut inp = Input::<YulFatalContext<'_, str>>::with(deep, (), lexsol::tk::Fatal, limits);
+  let mut inp =
+    Input::<YulFatalContext<'_, str>>::with(deep, lexsol::State::yul(), lexsol::tk::Fatal, limits);
   let err = paryul::block(&mut inp).unwrap_err();
   assert!(matches!(err, Failure::Halt(Halt::Depth { .. })));
 
   // Depth limit on nested function calls
   let deep_call = "f(f(f(1)))";
-  let mut inp = Input::<YulFatalContext<'_, str>>::with(deep_call, (), lexsol::tk::Fatal, limits);
+  let mut inp = Input::<YulFatalContext<'_, str>>::with(
+    deep_call,
+    lexsol::State::yul(),
+    lexsol::tk::Fatal,
+    limits,
+  );
   let err = paryul::expression(&mut inp).unwrap_err();
   assert!(matches!(err, Failure::Halt(Halt::Depth { .. })));
 
@@ -300,7 +350,7 @@ fn limits_depth_budget_and_incomplete_halt_cleanly() {
   let budget_limits = Limits::DEFAULT.with_items(3);
   let mut inp = Input::<YulFatalContext<'_, str>>::with(
     "{ let x := 1 let y := 2 }",
-    (),
+    lexsol::State::yul(),
     lexsol::tk::Fatal,
     budget_limits,
   );
@@ -309,8 +359,12 @@ fn limits_depth_budget_and_incomplete_halt_cleanly() {
 
   // Non-final partial prefix stops with Halt::Incomplete
   let partial_limits = Limits::DEFAULT.with_is_final(false);
-  let mut inp =
-    Input::<YulFatalContext<'_, str>>::with("{ let x := 1", (), lexsol::tk::Fatal, partial_limits);
+  let mut inp = Input::<YulFatalContext<'_, str>>::with(
+    "{ let x := 1",
+    lexsol::State::yul(),
+    lexsol::tk::Fatal,
+    partial_limits,
+  );
   let err = paryul::block(&mut inp).unwrap_err();
   assert!(matches!(err, Failure::Halt(Halt::Incomplete { .. })));
 }
@@ -401,7 +455,7 @@ fn single_input_solidity_assembly_mode_switch_roundtrip() {
   assert!(saw_assembly);
 
   // Switch the SAME Input into Yul assembly mode and parse the Yul block with paryul::block!
-  inp.set_state(State::assembly());
+  inp.set_state(inp.state().enter_assembly());
   let yul_block = paryul::block(&mut inp).expect("yul assembly block");
   assert_eq!(yul_block.statements().len(), 3);
   assert!(yul_block.statements()[0].is_variable_declaration());

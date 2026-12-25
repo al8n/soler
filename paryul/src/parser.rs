@@ -195,6 +195,7 @@ fn parse_path_after_lead<'inp, C: YulContext<'inp>>(
   let mut segments = Vec::new_in(inp.alloc());
   inp.push_into(&mut segments, first)?;
 
+  // list-without-end: Yul paths end where no `.` follows (no closing delimiter).
   while let Some(YulTokenKind::Dot) = peek_yul(inp)? {
     let dot_tok = inp.next()?.expect("peeked dot");
     match peek_yul(inp)? {
@@ -495,6 +496,7 @@ pub fn variable_declaration<'inp, C: YulContext<'inp>>(
   let mut first = Some(parse_variable_name(inp)?);
   let mut rest: Option<VarNameVec<'inp, C>> = None;
 
+  // list-without-end: `let a, b := ...` has no closing delimiter and ends where no `,` follows.
   while let Some(YulTokenKind::Comma) = peek_yul(inp)? {
     let comma = inp.next()?.expect("peeked comma");
     match peek_yul(inp)? {
@@ -581,6 +583,7 @@ fn parse_assignment_after_first<'inp, C: YulContext<'inp>>(
   let mut first = Some(first_path);
   let mut rest: Option<PathVec<'inp, C>> = None;
 
+  // list-without-end: `a, b := ...` has no closing delimiter and ends where no `,` follows.
   while let Some(YulTokenKind::Comma) = peek_yul(inp)? {
     let comma = inp.next()?.expect("peeked comma");
     match peek_yul(inp)? {
@@ -825,6 +828,7 @@ fn parse_function_def_returns<'inp, C: YulContext<'inp>>(
   let first = parse_variable_name(inp)?;
   inp.push_into(&mut returns, first)?;
 
+  // list-without-end: `-> r1, r2` has no closing delimiter and ends where no `,` follows.
   while let Some(YulTokenKind::Comma) = peek_yul(inp)? {
     let comma = inp.next()?.expect("peeked comma");
     match peek_yul(inp)? {
