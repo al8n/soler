@@ -285,8 +285,7 @@ fn switch_and_delimiter_error_diagnostics() {
 fn limits_depth_budget_and_incomplete_halt_cleanly() {
   // Depth limit on nested blocks
   let deep = "{ { { { } } } }";
-  let mut limits = Limits::DEFAULT;
-  limits.levels = 2;
+  let limits = Limits::DEFAULT.with_levels(2);
   let mut inp = Input::<YulFatalContext<'_, str>>::with(deep, (), lexsol::tk::Fatal, limits);
   let err = paryul::block(&mut inp).unwrap_err();
   assert!(matches!(err, Failure::Halt(Halt::Depth { .. })));
@@ -298,8 +297,7 @@ fn limits_depth_budget_and_incomplete_halt_cleanly() {
   assert!(matches!(err, Failure::Halt(Halt::Depth { .. })));
 
   // Item budget limit
-  let mut budget_limits = Limits::DEFAULT;
-  budget_limits.items = 3;
+  let budget_limits = Limits::DEFAULT.with_items(3);
   let mut inp = Input::<YulFatalContext<'_, str>>::with(
     "{ let x := 1 let y := 2 }",
     (),
@@ -310,8 +308,7 @@ fn limits_depth_budget_and_incomplete_halt_cleanly() {
   assert!(matches!(err, Failure::Halt(Halt::Budget { .. })));
 
   // Non-final partial prefix stops with Halt::Incomplete
-  let mut partial_limits = Limits::DEFAULT;
-  partial_limits.is_final = false;
+  let partial_limits = Limits::DEFAULT.with_is_final(false);
   let mut inp =
     Input::<YulFatalContext<'_, str>>::with("{ let x := 1", (), lexsol::tk::Fatal, partial_limits);
   let err = paryul::block(&mut inp).unwrap_err();
