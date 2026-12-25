@@ -1,234 +1,477 @@
-pub use lexsol::{
-  error::yul::{Error as LexerError, Errors as LexerErrors},
-  yul::{
-    lossless::{Error as LosslessLexerError, Errors as LosslessLexerErrors},
-    syntactic::{Error as AstLexerError, Errors as AstLexerErrors},
-  },
-};
+//! Yul parser error types and explicit `Problem` conversions.
+//!
+//! Every `tokora` problem used by the Yul grammar has its own explicit `From` conversion into
+//! `Error`; there is no catch-all `BuiltIn` blanket implementation.
 
-use derive_more::{From, Into, IsVariant, TryUnwrap, Unwrap};
+use core::fmt;
+
+use derive_more::{Display, From, IsVariant, TryUnwrap, Unwrap};
+pub use lexsol::error::yul::{Error as LexerError, Errors as LexerErrors};
 use lexsol::{
-  types::{LitBool, LitDecimal, LitHexadecimal},
-  yul::{Yul, lossless, syntactic},
-};
-use tokit::{
-  Token,
-  error::{
-    IncompleteSyntax, Invalid, Missing, UnclosedBrace, UnclosedParen, UndelimitedBrace,
-    UndelimitedParen, UnexpectedEot, UnexpectedSuffix, UnknownLexeme, UnopenedBrace, UnopenedParen,
-    token::UnexpectedToken,
+  tk::{
+    Lexer, Problem,
+    problem::{Between, Leading, MissingSeparator, Trailing, UnexpectedSeparator},
   },
-  punct::{Comma, Dot},
-  span::{SimpleSpan, Spanned},
-  state::{recursion_tracker::RecursionLimitExceeded, tracker::LimitExceeded},
-  types::{Ident, Keyword},
-  utils::Message,
+  types::{LitBool, LitDecimal, LitHexadecimal},
+};
+use tokora::{
+  SimpleSpan,
+  error::{MissingSyntax, TokenHint, Unclosed, UnexpectedEnd, UnexpectedToken},
 };
 
-use crate::syntax::*;
-
-type DefaultLang = Yul<syntactic::SyntaxKind>;
-
-/// The parser error type for Yul syntactic tokens.
-pub type AstParserError<'a, S> = Error<
-  S,
-  syntactic::Token<S>,
-  syntactic::SyntaxKind,
-  syntactic::Char<'a, S>,
-  RecursionLimitExceeded,
->;
-
-/// The parser error type for Yul lossless tokens.
-pub type LosslessParserError<'a, S> =
-  Error<S, lossless::Token<S>, lossless::SyntaxKind, lossless::Char<'a, S>, LimitExceeded>;
-
-/// An unknown statement error.
-pub type UnknownStatement<Char, Lang = DefaultLang> = UnknownLexeme<Char, Statement<Lang>>;
-
-/// An unknown expression error.
-pub type UnknownExpression<Char, Lang = DefaultLang> = UnknownLexeme<Char, Expression<Lang>>;
-
-/// A trailing comma error.
-pub type TrailingComma<Char> = UnexpectedSuffix<Char, Comma>;
-
-/// A trailing dot error.
-pub type TrailingDot<Char> = UnexpectedSuffix<Char, Dot>;
-
-/// A missing comma error.
-pub type MissingComma<Span = SimpleSpan, Lang = DefaultLang> = Missing<Comma, Span, Lang>;
-
-/// A missing dot error.
-pub type MissingDot<Span = SimpleSpan, Lang = DefaultLang> = Missing<Dot, Span, Lang>;
-
-/// The invalid path segment error.
-pub type InvalidPathSegment<Span = SimpleSpan, Lang = DefaultLang> =
-  Invalid<InvalidPathSegmentData, Span, Lang>;
-
-/// The invalid function name error.
-pub type InvalidFunctionName<Span = SimpleSpan, Lang = DefaultLang> =
-  Invalid<InvalidFunctionNameData, Span, Lang>;
-
-/// The invalid variable name error.
-pub type InvalidVariableName<Span = SimpleSpan, Lang = DefaultLang> =
-  Invalid<InvalidVariableNameData, Span, Lang>;
-
-/// An incomplete single variable declaration error.
-pub type IncompleteSingleVariableDeclaration<Lang = DefaultLang> =
-  IncompleteSyntax<SingleVariableDeclaration<Lang>>;
-
-/// An incomplete multiple variables declaration error.
-pub type IncompleteMultipleVariablesDeclaration<Lang = DefaultLang> =
-  IncompleteSyntax<MultipleVariablesDeclaration<Lang>>;
-
-/// An incomplete variable declaration error.
-pub type IncompleteVariableDeclaration<Lang = DefaultLang> =
-  IncompleteSyntax<VariableDeclaration<Lang>>;
-
-/// An incomplete single target assignment error.
-pub type IncompleteSingleTargetAssignment<Lang = DefaultLang> =
-  IncompleteSyntax<SingleTargetAssignment<Lang>>;
-
-/// An incomplete multiple targets assignment error.
-pub type IncompleteMultipleTargetsAssignment<Lang = DefaultLang> =
-  IncompleteSyntax<MultipleTargetsAssignment<Lang>>;
-
-/// A knowledge of invalid function name data.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, From, Into)]
-#[repr(transparent)]
-pub struct InvalidFunctionNameData(pub InvalidIdentifierData);
-
-/// A knowledge of invalid variable name data.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, From, Into)]
-#[repr(transparent)]
-pub struct InvalidVariableNameData(pub InvalidIdentifierData);
-
-/// Invalid path segment knowledge.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, From, IsVariant, TryUnwrap, Unwrap)]
+/// Describes a token that looks like an identifier in a leading path segment position but is
+/// disallowed by Yul grammar rules.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Display, From, IsVariant, TryUnwrap, Unwrap)]
 #[non_exhaustive]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum InvalidPathSegmentData {
-  /// EVM builtin function
+  /// An EVM built-in function name cannot be the leading segment of a Yul path.
   #[cfg(feature = "evm")]
   #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]
+  #[display("EVM built-in function `{_0}`")]
   EvmBuiltinFunction(lexsol::yul::EvmBuiltinFunction),
-  /// The keyword
+  /// A Yul keyword cannot be a path segment.
+  #[display("keyword `{_0}`")]
   Keyword(&'static str),
-  /// The boolean literal
+  /// A boolean literal cannot be a path segment.
+  #[display("boolean literal `{_0}`")]
   LitBool(LitBool),
 }
 
-/// A knowledge of semi-identifier, which means it seems like an identifier but is not.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, From, IsVariant, TryUnwrap, Unwrap)]
+/// Describes a token that looks like an identifier in a variable or function name position but is
+/// disallowed by Yul grammar rules.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Display, From, IsVariant, TryUnwrap, Unwrap)]
 #[non_exhaustive]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum InvalidIdentifierData {
-  /// EVM builtin function
+  /// An EVM built-in function name cannot be declared as a variable or function name.
   #[cfg(feature = "evm")]
   #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]
+  #[display("EVM built-in function `{_0}`")]
   EvmBuiltinFunction(lexsol::yul::EvmBuiltinFunction),
-  /// The keyword
+  /// A Yul keyword cannot be declared as a variable or function name.
+  #[display("keyword `{_0}`")]
   Keyword(&'static str),
-  /// The boolean literal
+  /// A boolean literal cannot be declared as a variable or function name.
+  #[display("boolean literal `{_0}`")]
   LitBool(LitBool),
-  /// The number literal
+  /// A decimal literal cannot be declared as a variable or function name.
+  #[display("decimal literal `{_0}`")]
   LitDecimal(LitDecimal),
-  /// The hexadecimal number literal
+  /// A hexadecimal literal cannot be declared as a variable or function name.
+  #[display("hexadecimal literal `{_0}`")]
   LitHexadecimal(LitHexadecimal),
 }
 
-#[derive(Clone, From, IsVariant, TryUnwrap, Unwrap)]
+/// Invalid leading path segment problem.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct InvalidPathSegment<Span = SimpleSpan> {
+  span: Span,
+  data: InvalidPathSegmentData,
+}
+
+impl<Span> InvalidPathSegment<Span> {
+  /// Creates a new invalid path segment error.
+  #[inline(always)]
+  pub const fn new(span: Span, data: InvalidPathSegmentData) -> Self {
+    Self { span, data }
+  }
+
+  /// Returns a copy of the span.
+  #[inline(always)]
+  pub const fn span(&self) -> Span
+  where
+    Span: Copy,
+  {
+    self.span
+  }
+
+  /// Returns the invalid segment data.
+  #[inline(always)]
+  pub const fn data(&self) -> InvalidPathSegmentData {
+    self.data
+  }
+}
+
+impl<Span> fmt::Display for InvalidPathSegment<Span> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "invalid Yul path segment: {}", self.data)
+  }
+}
+
+impl<'inp, L: Lexer<'inp>> Problem<'inp, L> for InvalidPathSegment<L::Span> {}
+
+/// Invalid Yul variable name problem.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct InvalidVariableName<Span = SimpleSpan> {
+  span: Span,
+  data: InvalidIdentifierData,
+}
+
+impl<Span> InvalidVariableName<Span> {
+  /// Creates a new invalid variable name error.
+  #[inline(always)]
+  pub const fn new(span: Span, data: InvalidIdentifierData) -> Self {
+    Self { span, data }
+  }
+
+  /// Returns a copy of the span.
+  #[inline(always)]
+  pub const fn span(&self) -> Span
+  where
+    Span: Copy,
+  {
+    self.span
+  }
+
+  /// Returns the invalid identifier data.
+  #[inline(always)]
+  pub const fn data(&self) -> InvalidIdentifierData {
+    self.data
+  }
+}
+
+impl<Span> fmt::Display for InvalidVariableName<Span> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "invalid Yul variable name: {}", self.data)
+  }
+}
+
+impl<'inp, L: Lexer<'inp>> Problem<'inp, L> for InvalidVariableName<L::Span> {}
+
+/// Invalid Yul function definition name problem.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct InvalidFunctionName<Span = SimpleSpan> {
+  span: Span,
+  data: InvalidIdentifierData,
+}
+
+impl<Span> InvalidFunctionName<Span> {
+  /// Creates a new invalid function name error.
+  #[inline(always)]
+  pub const fn new(span: Span, data: InvalidIdentifierData) -> Self {
+    Self { span, data }
+  }
+
+  /// Returns a copy of the span.
+  #[inline(always)]
+  pub const fn span(&self) -> Span
+  where
+    Span: Copy,
+  {
+    self.span
+  }
+
+  /// Returns the invalid identifier data.
+  #[inline(always)]
+  pub const fn data(&self) -> InvalidIdentifierData {
+    self.data
+  }
+}
+
+impl<Span> fmt::Display for InvalidFunctionName<Span> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "invalid Yul function name: {}", self.data)
+  }
+}
+
+impl<'inp, L: Lexer<'inp>> Problem<'inp, L> for InvalidFunctionName<L::Span> {}
+
+/// Which Yul construct failed to supply a required component.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Display)]
+#[non_exhaustive]
+pub enum ExpectedConstruct {
+  /// A Yul expression.
+  #[display("expression")]
+  Expression,
+  /// A Yul function call (required on the right-hand side of a multi-target declaration or
+  /// assignment).
+  #[display("function call")]
+  FunctionCall,
+  /// A Yul path.
+  #[display("path")]
+  Path,
+  /// A Yul literal (required after `case`).
+  #[display("literal")]
+  Literal,
+  /// A Yul statement.
+  #[display("statement")]
+  Statement,
+  /// At least one `case` or `default` arm in a `switch` statement.
+  #[display("`case` or `default`")]
+  SwitchArm,
+  /// A variable name.
+  #[display("variable name")]
+  VariableName,
+  /// A function name.
+  #[display("function name")]
+  FunctionName,
+  /// Duplicate `default` arm in a `switch` statement.
+  #[display("duplicate `default` arm")]
+  DuplicateDefault,
+  /// A `case` arm appearing after a `default` arm in a `switch` statement.
+  #[display("`case` arm after `default`")]
+  CaseAfterDefault,
+}
+
+/// Grammar-level syntax expectation or structural violation at `span`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct SyntaxError<Span = SimpleSpan> {
+  span: Span,
+  expected: ExpectedConstruct,
+}
+
+impl<Span> SyntaxError<Span> {
+  /// Creates a new syntax error.
+  #[inline(always)]
+  pub const fn new(span: Span, expected: ExpectedConstruct) -> Self {
+    Self { span, expected }
+  }
+
+  /// Returns a copy of the span.
+  #[inline(always)]
+  pub const fn span(&self) -> Span
+  where
+    Span: Copy,
+  {
+    self.span
+  }
+
+  /// Returns the expected construct or structural error kind.
+  #[inline(always)]
+  pub const fn expected(&self) -> ExpectedConstruct {
+    self.expected
+  }
+}
+
+impl<Span> fmt::Display for SyntaxError<Span> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self.expected {
+      ExpectedConstruct::DuplicateDefault => f.write_str("duplicate `default` arm in switch"),
+      ExpectedConstruct::CaseAfterDefault => f.write_str("`case` arm cannot follow `default`"),
+      other => write!(f, "expected Yul {other}"),
+    }
+  }
+}
+
+impl<'inp, L: Lexer<'inp>> Problem<'inp, L> for SyntaxError<L::Span> {}
+
+/// The Yul parser error type, generic over lexer error `LE`, token `T`, token kind `K`, and
+/// language marker `Lang`.
+#[derive(Clone, PartialEq, Eq, IsVariant, TryUnwrap, Unwrap)]
 #[non_exhaustive]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
-pub enum Error<S, T, TK: Clone + 'static = syntactic::SyntaxKind, Char = char, StateError = ()> {
-  /// Lexer error
-  Lexer(LexerErrors<Char, StateError>),
-  /// Undelimited brace
-  UndelimitedBrace(UndelimitedBrace),
-  /// Undelimited parenthesis
-  UndelimitedParen(UndelimitedParen),
-  /// Unopened brace
-  UnopenedBrace(UnopenedBrace),
-  /// Unopened parenthesis
-  UnopenedParen(UnopenedParen),
-  /// Unclosed brace
-  UnclosedBrace(UnclosedBrace),
-  /// Unclosed parenthesis
-  UnclosedParenthesis(UnclosedParen),
-  /// Unexpected token
-  UnexpectedToken(UnexpectedToken<'static, T, TK>),
-  /// Unknown statement
-  UnknownStatement(UnknownStatement<Char>),
-  /// Unknown expression
-  UnknownExpression(UnknownExpression<Char>),
-  /// Invalid path segment
-  InvalidPathSegment(InvalidPathSegment<S>),
-  /// Invalid function name
-  InvalidFunctionName(InvalidFunctionName<S>),
-  /// Invalid variable name
-  InvalidVariableName(InvalidVariableName<S>),
-  /// Incomplete single variable declaration
-  IncompleteSingleVariableDeclaration(IncompleteSingleVariableDeclaration),
-  /// Incomplete multiple variables declaration
-  IncompleteMultipleVariablesDeclaration(IncompleteMultipleVariablesDeclaration),
-  /// Incomplete variable declaration
-  IncompleteVariableDeclaration(IncompleteVariableDeclaration),
-  /// Incomplete single target assignment
-  IncompleteSingleTargetAssignment(IncompleteSingleTargetAssignment),
-  /// Incomplete multiple targets assignment
-  IncompleteMultipleTargetsAssignment(IncompleteMultipleTargetsAssignment),
-  /// Missing comma
-  MissingComma(MissingComma),
-  /// Missing dot
-  MissingDot(MissingDot),
-  /// Trailing comma
-  TrailingComma(TrailingComma<Char>),
-  /// Trailing dot
-  TrailingDot(TrailingDot<Char>),
-  /// State error
-  State(Spanned<StateError>),
-  /// End of token stream
-  Eot(UnexpectedEot),
-  /// Other error
-  #[from(skip)]
-  Other(Spanned<Message>),
+pub enum Error<'inp, LE, T, K: Clone + 'static, Lang: ?Sized = ()> {
+  /// Error produced by the underlying lexer.
+  Lexer(LE),
+  /// A token appeared where another token kind was expected.
+  UnexpectedToken(UnexpectedToken<'inp, T, K, SimpleSpan, Lang>),
+  /// The source ended before a required token or construct finished.
+  UnexpectedEnd(UnexpectedEnd<TokenHint, usize, Lang, K>),
+  /// An opening delimiter (`{` or `(`) was never closed.
+  Unclosed(Unclosed<(), SimpleSpan, Lang>),
+  /// A separator lacked an item beside it.
+  MissingElement(MissingSyntax<usize, Lang>),
+  /// A required separator (`,` or `.`) was missing between items.
+  MissingSeparator(MissingSeparator<'inp, K, usize, Between, Lang>),
+  /// An unexpected leading separator (`,` or `.`) appeared before the first item.
+  UnexpectedLeadingSeparator(UnexpectedSeparator<'inp, T, K, SimpleSpan, Leading, Lang>),
+  /// An unexpected trailing separator (`,` or `.`) appeared after the last item.
+  UnexpectedTrailingSeparator(UnexpectedSeparator<'inp, T, K, SimpleSpan, Trailing, Lang>),
+  /// An invalid leading path segment (e.g. an EVM built-in function used as a variable path).
+  InvalidPathSegment(InvalidPathSegment<SimpleSpan>),
+  /// An invalid variable name (e.g. a keyword or EVM built-in declared with `let`).
+  InvalidVariableName(InvalidVariableName<SimpleSpan>),
+  /// An invalid function definition name.
+  InvalidFunctionName(InvalidFunctionName<SimpleSpan>),
+  /// A grammar-level missing construct or structural violation.
+  Syntax(SyntaxError<SimpleSpan>),
 }
 
-impl<S, T, TK: Clone + 'static, Char, StateError> core::fmt::Debug
-  for Error<S, T, TK, Char, StateError>
+impl<LE, T, K, Lang> fmt::Debug for Error<'_, LE, T, K, Lang>
+where
+  LE: fmt::Debug,
+  T: fmt::Debug,
+  K: Clone + fmt::Debug + 'static,
+  Lang: ?Sized + fmt::Debug,
 {
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    todo!()
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Lexer(e) => f.debug_tuple("Lexer").field(e).finish(),
+      Self::UnexpectedToken(e) => f.debug_tuple("UnexpectedToken").field(e).finish(),
+      Self::UnexpectedEnd(e) => f.debug_tuple("UnexpectedEnd").field(e).finish(),
+      Self::Unclosed(e) => f.debug_tuple("Unclosed").field(e).finish(),
+      Self::MissingElement(e) => f.debug_tuple("MissingElement").field(e).finish(),
+      Self::MissingSeparator(e) => f.debug_tuple("MissingSeparator").field(e).finish(),
+      Self::UnexpectedLeadingSeparator(e) => f
+        .debug_tuple("UnexpectedLeadingSeparator")
+        .field(e)
+        .finish(),
+      Self::UnexpectedTrailingSeparator(e) => f
+        .debug_tuple("UnexpectedTrailingSeparator")
+        .field(e)
+        .finish(),
+      Self::InvalidPathSegment(e) => f.debug_tuple("InvalidPathSegment").field(e).finish(),
+      Self::InvalidVariableName(e) => f.debug_tuple("InvalidVariableName").field(e).finish(),
+      Self::InvalidFunctionName(e) => f.debug_tuple("InvalidFunctionName").field(e).finish(),
+      Self::Syntax(e) => f.debug_tuple("Syntax").field(e).finish(),
+    }
   }
 }
 
-impl<S, T, TK: Clone + 'static, Char, StateError> Error<S, T, TK, Char, StateError> {
-  /// Creates an end-of-token-stream error with the given span.
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn eot(offset: usize) -> Self {
-    Self::Eot(UnexpectedEot::eot(offset))
+impl<LE, T, K, Lang> fmt::Display for Error<'_, LE, T, K, Lang>
+where
+  LE: fmt::Display,
+  T: fmt::Display,
+  K: Clone + fmt::Display + 'static,
+  Lang: ?Sized,
+{
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Lexer(e) => fmt::Display::fmt(e, f),
+      Self::UnexpectedToken(e) => fmt::Display::fmt(e, f),
+      Self::UnexpectedEnd(e) => fmt::Display::fmt(e, f),
+      Self::Unclosed(e) => fmt::Display::fmt(e, f),
+      Self::MissingElement(e) => fmt::Display::fmt(e, f),
+      Self::MissingSeparator(e) => fmt::Display::fmt(e, f),
+      Self::UnexpectedLeadingSeparator(e) => fmt::Display::fmt(e, f),
+      Self::UnexpectedTrailingSeparator(e) => fmt::Display::fmt(e, f),
+      Self::InvalidPathSegment(e) => fmt::Display::fmt(e, f),
+      Self::InvalidVariableName(e) => fmt::Display::fmt(e, f),
+      Self::InvalidFunctionName(e) => fmt::Display::fmt(e, f),
+      Self::Syntax(e) => fmt::Display::fmt(e, f),
+    }
   }
+}
 
-  /// Creates an unexpected token error with the given span and token.
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn unexpected_token(span: SimpleSpan, found: T, expected: TK) -> Self {
-    Self::UnexpectedToken(UnexpectedToken::expected_one_with_found(
-      span, found, expected,
-    ))
+impl<LE, T, K, Lang> core::error::Error for Error<'_, LE, T, K, Lang>
+where
+  LE: fmt::Debug + fmt::Display,
+  T: fmt::Debug + fmt::Display,
+  K: Clone + fmt::Debug + fmt::Display + 'static,
+  Lang: ?Sized + fmt::Debug,
+{
+}
+
+impl<U, T, K: Clone + 'static, Lang: ?Sized> From<LexerErrors<U>>
+  for Error<'_, LexerErrors<U>, T, K, Lang>
+{
+  #[inline]
+  fn from(e: LexerErrors<U>) -> Self {
+    Self::Lexer(e)
   }
+}
 
-  /// Creates a missing comma error with the given span.
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn missing_comma(err: MissingComma) -> Self {
-    Self::MissingComma(err)
+#[cfg(feature = "solidity")]
+#[cfg_attr(docsrs, doc(cfg(feature = "solidity")))]
+impl<U, T, K: Clone + 'static, Lang: ?Sized> From<lexsol::error::Errors<U>>
+  for Error<'_, lexsol::error::Errors<U>, T, K, Lang>
+{
+  #[inline]
+  fn from(e: lexsol::error::Errors<U>) -> Self {
+    Self::Lexer(e)
   }
+}
 
-  /// Creates an other error with the given message.
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  pub fn other(span: SimpleSpan, msg: impl Into<Message>) -> Self {
-    Self::Other(Spanned::new(span, msg.into()))
+impl<'inp, LE, T, K: Clone + 'static, Lang: ?Sized>
+  From<UnexpectedToken<'inp, T, K, SimpleSpan, Lang>> for Error<'inp, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: UnexpectedToken<'inp, T, K, SimpleSpan, Lang>) -> Self {
+    Self::UnexpectedToken(e)
+  }
+}
+
+impl<LE, T, K: Clone + 'static, Lang: ?Sized> From<UnexpectedEnd<TokenHint, usize, Lang, K>>
+  for Error<'_, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: UnexpectedEnd<TokenHint, usize, Lang, K>) -> Self {
+    Self::UnexpectedEnd(e)
+  }
+}
+
+impl<LE, T, K: Clone + 'static, Lang: ?Sized> From<Unclosed<(), SimpleSpan, Lang>>
+  for Error<'_, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: Unclosed<(), SimpleSpan, Lang>) -> Self {
+    Self::Unclosed(e)
+  }
+}
+
+impl<LE, T, K: Clone + 'static, Lang: ?Sized> From<MissingSyntax<usize, Lang>>
+  for Error<'_, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: MissingSyntax<usize, Lang>) -> Self {
+    Self::MissingElement(e)
+  }
+}
+
+impl<'inp, LE, T, K: Clone + 'static, Lang: ?Sized>
+  From<MissingSeparator<'inp, K, usize, Between, Lang>> for Error<'inp, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: MissingSeparator<'inp, K, usize, Between, Lang>) -> Self {
+    Self::MissingSeparator(e)
+  }
+}
+
+impl<'inp, LE, T, K: Clone + 'static, Lang: ?Sized>
+  From<UnexpectedSeparator<'inp, T, K, SimpleSpan, Leading, Lang>> for Error<'inp, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: UnexpectedSeparator<'inp, T, K, SimpleSpan, Leading, Lang>) -> Self {
+    Self::UnexpectedLeadingSeparator(e)
+  }
+}
+
+impl<'inp, LE, T, K: Clone + 'static, Lang: ?Sized>
+  From<UnexpectedSeparator<'inp, T, K, SimpleSpan, Trailing, Lang>>
+  for Error<'inp, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: UnexpectedSeparator<'inp, T, K, SimpleSpan, Trailing, Lang>) -> Self {
+    Self::UnexpectedTrailingSeparator(e)
+  }
+}
+
+impl<LE, T, K: Clone + 'static, Lang: ?Sized> From<InvalidPathSegment<SimpleSpan>>
+  for Error<'_, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: InvalidPathSegment<SimpleSpan>) -> Self {
+    Self::InvalidPathSegment(e)
+  }
+}
+
+impl<LE, T, K: Clone + 'static, Lang: ?Sized> From<InvalidVariableName<SimpleSpan>>
+  for Error<'_, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: InvalidVariableName<SimpleSpan>) -> Self {
+    Self::InvalidVariableName(e)
+  }
+}
+
+impl<LE, T, K: Clone + 'static, Lang: ?Sized> From<InvalidFunctionName<SimpleSpan>>
+  for Error<'_, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: InvalidFunctionName<SimpleSpan>) -> Self {
+    Self::InvalidFunctionName(e)
+  }
+}
+
+impl<LE, T, K: Clone + 'static, Lang: ?Sized> From<SyntaxError<SimpleSpan>>
+  for Error<'_, LE, T, K, Lang>
+{
+  #[inline]
+  fn from(e: SyntaxError<SimpleSpan>) -> Self {
+    Self::Syntax(e)
   }
 }
