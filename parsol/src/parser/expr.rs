@@ -349,6 +349,18 @@ fn parse_lhs<'inp, C: SolContext<'inp>>(
       ParseAttempt::Decline => Err(syntax_err(inp, ExpectedConstruct::PrimaryExpression)?),
     },
     SolKind::Identifier => identifier(inp).map(|id| PrattLHS::Operand(Expression::Identifier(id))),
+    SolKind::Address => {
+      let span = inp.take();
+      let start = span.start();
+      let kind = if inp.eat(sol_kind(SolKind::Payable))?.is_some() {
+        ElementaryTypeKind::AddressPayable
+      } else {
+        ElementaryTypeKind::Address
+      };
+      Ok(PrattLHS::Operand(Expression::ElementaryType(
+        ElementaryType::new(inp.since(start), kind),
+      )))
+    }
     k if is_elementary_type_kind(k) => {
       elementary_type_name(inp, false).map(|et| PrattLHS::Operand(Expression::ElementaryType(et)))
     }

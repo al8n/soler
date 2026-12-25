@@ -145,17 +145,25 @@ fn statement_inner<'inp, C: SolContext<'inp>>(
           return Ok(Statement::Throw(ThrowStatement::new(span)));
         }
         if bytes == b"revert" {
-          let [_, second] = inp.kinds::<2>()?;
-          if second == Some(sol_kind(SolKind::Identifier)) {
+          let [_, second, third] = inp.kinds::<3>()?;
+          if second == Some(sol_kind(SolKind::Identifier))
+            && matches!(
+              third,
+              Some(CombinedKind::Sol(SolKind::LParen | SolKind::Dot))
+            )
+          {
             let stmt = revert_statement(inp)?;
             inp.expect(sol_kind(SolKind::Semicolon))?;
             return Ok(Statement::Revert(stmt));
           }
         }
         if inside_modifier && bytes == b"_" {
-          let span = inp.take();
-          inp.expect(sol_kind(SolKind::Semicolon))?;
-          return Ok(Statement::Placeholder(PlaceholderStatement::new(span)));
+          let [_, second] = inp.kinds::<2>()?;
+          if second == Some(sol_kind(SolKind::Semicolon)) {
+            let span = inp.take();
+            inp.expect(sol_kind(SolKind::Semicolon))?;
+            return Ok(Statement::Placeholder(PlaceholderStatement::new(span)));
+          }
         }
         let stmt = simple_statement(inp)?;
         inp.expect(sol_kind(SolKind::Semicolon))?;

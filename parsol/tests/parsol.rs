@@ -581,10 +581,22 @@ fn parses_all_statements_try_catch_emit_revert_and_modifier_placeholder() {
   let outside_assign = parse_statement("_ = 2;").expect("_ assignment");
   assert!(outside_assign.is_expression());
 
-  let mut inp = Input::<SolFatalContext<'_, str>>::new("{ _; }", Fatal);
+  let mut inp = Input::<SolFatalContext<'_, str>>::new("{ _; _ = 2; }", Fatal);
   let mblock = parsol::modifier_block(&mut inp).expect("modifier block");
-  assert_eq!(mblock.statements().len(), 1);
+  assert_eq!(mblock.statements().len(), 2);
   assert!(mblock.statements()[0].is_placeholder());
+  assert!(mblock.statements()[1].is_expression());
+
+  // Contextual `revert` as a user-defined type in a variable declaration vs `revert Err()`.
+  let rev_decl = parse_statement("revert x = y;").expect("revert as type name");
+  assert!(rev_decl.is_variable_declaration());
+  let rev_stmt = parse_statement("revert Lib.Err(1);").expect("revert custom error");
+  assert!(rev_stmt.is_revert());
+
+  // `address payable` inside expression contexts such as `abi.decode`.
+  let decode = parse_expression("abi.decode(data, (address payable, address payable[]))")
+    .expect("address payable in abi.decode");
+  assert!(decode.is_call());
 }
 
 #[test]
