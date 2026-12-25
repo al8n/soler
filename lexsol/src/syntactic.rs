@@ -4,7 +4,7 @@ use derive_more::{Display, From, IsVariant, TryUnwrap, Unwrap};
 use tokora::{
   ScanLookahead, SimpleSpan, Slice,
   delimiter::DelimiterKind,
-  punct::{CloseBrace, CloseParen, Comma, OpenBrace, OpenParen},
+  punct::{CloseBrace, CloseBracket, CloseParen, Comma, OpenBrace, OpenBracket, OpenParen},
   utils::CowStr,
 };
 
@@ -329,6 +329,244 @@ where
   #[inline]
   fn kind() -> TokenKind {
     TokenKind::Yul(yul::TokenKind::Comma)
+  }
+
+  #[inline]
+  fn at<Sp, Lang: ?Sized>(span: Sp) -> Self::At<Sp, Lang> {
+    Comma::new(span).change_language()
+  }
+}
+
+// ── Solidity delimiter pairs & punctuators over the combined token stream ───────────────────────
+
+/// Solidity `{` punctuator marker for [`Token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolOpenBrace;
+
+/// Solidity `}` punctuator marker for [`Token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolCloseBrace;
+
+/// Solidity `{ ... }` delimiter pair for [`Token`], reporting [`DelimiterKind::Brace`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolBrace;
+
+/// Solidity `(` punctuator marker for [`Token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolOpenParen;
+
+/// Solidity `)` punctuator marker for [`Token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolCloseParen;
+
+/// Solidity `( ... )` delimiter pair for [`Token`], reporting [`DelimiterKind::Paren`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolParen;
+
+/// Solidity `[` punctuator marker for [`Token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolOpenBracket;
+
+/// Solidity `]` punctuator marker for [`Token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolCloseBracket;
+
+/// Solidity `[ ... ]` delimiter pair for [`Token`], reporting [`DelimiterKind::Bracket`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolBracket;
+
+/// Solidity `,` punctuator marker for [`Token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SolComma;
+
+impl<'inp, S> Punct<'inp, Token<S>> for SolOpenBrace
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type At<Sp, Lang: ?Sized> = OpenBrace<Sp, (), Lang>;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static("{")
+  }
+
+  #[inline]
+  fn kind() -> TokenKind {
+    TokenKind::Sol(sol::TokenKind::LBrace)
+  }
+
+  #[inline]
+  fn at<Sp, Lang: ?Sized>(span: Sp) -> Self::At<Sp, Lang> {
+    OpenBrace::new(span).change_language()
+  }
+}
+
+impl<'inp, S> Punct<'inp, Token<S>> for SolCloseBrace
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type At<Sp, Lang: ?Sized> = CloseBrace<Sp, (), Lang>;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static("}")
+  }
+
+  #[inline]
+  fn kind() -> TokenKind {
+    TokenKind::Sol(sol::TokenKind::RBrace)
+  }
+
+  #[inline]
+  fn at<Sp, Lang: ?Sized>(span: Sp) -> Self::At<Sp, Lang> {
+    CloseBrace::new(span).change_language()
+  }
+}
+
+impl<'inp, S> Pair<'inp, Token<S>> for SolBrace
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type Open = SolOpenBrace;
+  type Close = SolCloseBrace;
+  const KIND: DelimiterKind = DelimiterKind::Brace;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static("{}")
+  }
+}
+
+impl<'inp, S> Punct<'inp, Token<S>> for SolOpenParen
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type At<Sp, Lang: ?Sized> = OpenParen<Sp, (), Lang>;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static("(")
+  }
+
+  #[inline]
+  fn kind() -> TokenKind {
+    TokenKind::Sol(sol::TokenKind::LParen)
+  }
+
+  #[inline]
+  fn at<Sp, Lang: ?Sized>(span: Sp) -> Self::At<Sp, Lang> {
+    OpenParen::new(span).change_language()
+  }
+}
+
+impl<'inp, S> Punct<'inp, Token<S>> for SolCloseParen
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type At<Sp, Lang: ?Sized> = CloseParen<Sp, (), Lang>;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static(")")
+  }
+
+  #[inline]
+  fn kind() -> TokenKind {
+    TokenKind::Sol(sol::TokenKind::RParen)
+  }
+
+  #[inline]
+  fn at<Sp, Lang: ?Sized>(span: Sp) -> Self::At<Sp, Lang> {
+    CloseParen::new(span).change_language()
+  }
+}
+
+impl<'inp, S> Pair<'inp, Token<S>> for SolParen
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type Open = SolOpenParen;
+  type Close = SolCloseParen;
+  const KIND: DelimiterKind = DelimiterKind::Paren;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static("()")
+  }
+}
+
+impl<'inp, S> Punct<'inp, Token<S>> for SolOpenBracket
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type At<Sp, Lang: ?Sized> = OpenBracket<Sp, (), Lang>;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static("[")
+  }
+
+  #[inline]
+  fn kind() -> TokenKind {
+    TokenKind::Sol(sol::TokenKind::LBracket)
+  }
+
+  #[inline]
+  fn at<Sp, Lang: ?Sized>(span: Sp) -> Self::At<Sp, Lang> {
+    OpenBracket::new(span).change_language()
+  }
+}
+
+impl<'inp, S> Punct<'inp, Token<S>> for SolCloseBracket
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type At<Sp, Lang: ?Sized> = CloseBracket<Sp, (), Lang>;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static("]")
+  }
+
+  #[inline]
+  fn kind() -> TokenKind {
+    TokenKind::Sol(sol::TokenKind::RBracket)
+  }
+
+  #[inline]
+  fn at<Sp, Lang: ?Sized>(span: Sp) -> Self::At<Sp, Lang> {
+    CloseBracket::new(span).change_language()
+  }
+}
+
+impl<'inp, S> Pair<'inp, Token<S>> for SolBracket
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type Open = SolOpenBracket;
+  type Close = SolCloseBracket;
+  const KIND: DelimiterKind = DelimiterKind::Bracket;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static("[]")
+  }
+}
+
+impl<'inp, S> Punct<'inp, Token<S>> for SolComma
+where
+  Token<S>: tokora::Token<'inp, Kind = TokenKind>,
+{
+  type At<Sp, Lang: ?Sized> = Comma<Sp, (), Lang>;
+
+  #[inline]
+  fn name() -> CowStr {
+    CowStr::from_static(",")
+  }
+
+  #[inline]
+  fn kind() -> TokenKind {
+    TokenKind::Sol(sol::TokenKind::Comma)
   }
 
   #[inline]
