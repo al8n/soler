@@ -88,6 +88,54 @@ pub enum ExpectedConstruct {
   /// A string literal flag inside `assembly ("memory-safe")`.
   #[display("assembly flag string literal")]
   AssemblyFlag,
+  /// A pragma directive token before `;`.
+  #[display("pragma token")]
+  PragmaToken,
+  /// An import path string literal, `*`, or `{ ... }`.
+  #[display("import path, `*`, or `{{ ... }}`")]
+  ImportPath,
+  /// Contextual `from` keyword in an `import` directive.
+  #[display("`from`")]
+  FromKeyword,
+  /// Contextual `at` keyword in a contract `layout at <expr>` clause.
+  #[display("`at`")]
+  AtKeyword,
+  /// Contextual `error` keyword starting a custom error definition.
+  #[display("`error`")]
+  ErrorKeyword,
+  /// A user-definable operator after `as` in `using { f as <op> }`.
+  #[display("user-definable operator")]
+  UsingOperator,
+  /// `contract`, `interface`, or `library`.
+  #[display("`contract`, `interface`, or `library`")]
+  ContractKeyword,
+  /// Duplicate `virtual` specifier.
+  #[display("duplicate `virtual` specifier")]
+  DuplicateVirtual,
+  /// Duplicate `override` specifier.
+  #[display("duplicate `override` specifier")]
+  DuplicateOverride,
+  /// Duplicate variable mutability (`constant` / `immutable`) specifier.
+  #[display("duplicate variable mutability specifier")]
+  DuplicateVariableMutability,
+  /// Duplicate `is` inheritance clause on a contract.
+  #[display("duplicate inheritance specifier")]
+  DuplicateInheritance,
+  /// Duplicate `layout at` storage layout clause on a contract.
+  #[display("duplicate storage layout specifier")]
+  DuplicateStorageLayout,
+  /// Function body `{ ... }` or `;`.
+  #[display("`{{` or `;`")]
+  FunctionBody,
+  /// Modifier body `{ ... }` or `;`.
+  #[display("`{{` or `;`")]
+  ModifierBody,
+  /// A contract body declaration item.
+  #[display("contract item")]
+  ContractItem,
+  /// A top-level source unit declaration or directive.
+  #[display("source unit item")]
+  SourceUnitItem,
 }
 
 /// Grammar-level Solidity syntax error at `span`.
@@ -128,6 +176,11 @@ impl<Span> fmt::Display for SyntaxError<Span> {
       | ExpectedConstruct::DuplicateVisibility
       | ExpectedConstruct::DuplicateStateMutability
       | ExpectedConstruct::DuplicateDataLocation
+      | ExpectedConstruct::DuplicateVirtual
+      | ExpectedConstruct::DuplicateOverride
+      | ExpectedConstruct::DuplicateVariableMutability
+      | ExpectedConstruct::DuplicateInheritance
+      | ExpectedConstruct::DuplicateStorageLayout
       | ExpectedConstruct::UncheckedOnlyInBlock
       | ExpectedConstruct::UnsupportedAssemblyDialect => fmt::Display::fmt(&self.expected, f),
       other => write!(f, "expected {other}"),

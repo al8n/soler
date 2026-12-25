@@ -2,6 +2,7 @@
 
 mod assembly;
 mod expr;
+mod items;
 mod literals;
 mod stmt;
 mod types;
@@ -29,6 +30,12 @@ use crate::{
 
 pub use assembly::inline_assembly;
 pub use expr::expression;
+pub use items::{
+  contract_definition, contract_item, enum_definition, error_definition, event_definition,
+  function_definition, import_directive, modifier_definition, modifier_invocation,
+  override_specifier, pragma_directive, source_unit, source_unit_item, state_variable_declaration,
+  struct_definition, user_defined_value_type_definition, using_directive,
+};
 pub use literals::{literal, try_literal};
 pub use stmt::{block, modifier_block, modifier_statement, statement};
 pub use types::{
