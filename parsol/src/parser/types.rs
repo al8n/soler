@@ -31,6 +31,15 @@ type ParamVec<'inp, C> = Vec<
 >;
 
 #[inline(always)]
+pub(crate) const fn is_type_name_start(kind: SolKind) -> bool {
+  is_elementary_type_kind(kind)
+    || matches!(
+      kind,
+      SolKind::Function | SolKind::Mapping | SolKind::Identifier
+    )
+}
+
+#[inline(always)]
 pub(crate) const fn is_elementary_type_kind(kind: SolKind) -> bool {
   matches!(
     kind,
@@ -67,10 +76,19 @@ pub(crate) const fn as_state_mutability(kind: SolKind) -> Option<StateMutability
 }
 
 #[inline(always)]
-const fn as_visibility(kind: SolKind) -> Option<Visibility> {
+pub(crate) const fn as_visibility(kind: SolKind) -> Option<Visibility> {
   match kind {
     SolKind::Public => Some(Visibility::Public),
     SolKind::Private => Some(Visibility::Private),
+    SolKind::Internal => Some(Visibility::Internal),
+    SolKind::External => Some(Visibility::External),
+    _ => None,
+  }
+}
+
+#[inline(always)]
+const fn as_function_type_visibility(kind: SolKind) -> Option<Visibility> {
+  match kind {
     SolKind::Internal => Some(Visibility::Internal),
     SolKind::External => Some(Visibility::External),
     _ => None,
@@ -159,43 +177,47 @@ fn finish_elementary_mutability<'inp, C: SolContext<'inp>>(
 pub fn mapping_type_name<'inp, C: SolContext<'inp>>(
   inp: &mut Input<'inp, C>,
 ) -> PResult<'inp, MappingTypeName<C::Text, SimpleSpan, C::Alloc>, C> {
-  inp.descend(|inp| {
-    let kw_span = inp.expect(sol_kind(SolKind::Mapping))?;
-    let start = kw_span.start();
-    inp.expect(sol_kind(SolKind::LParen))?;
+  inp.descend(mapping_type_name_inner)
+}
 
-    let key_type = match peek_sol(inp)? {
-      Some(SolKind::Identifier) => TypeName::UserDefined(identifier_path(inp)?),
-      Some(k) if is_elementary_type_kind(k) => {
-        TypeName::Elementary(elementary_type_name(inp, false)?)
-      }
-      _ => return Err(syntax_err(inp, ExpectedConstruct::MappingKeyType)?),
-    };
-    let key_name = if at_valid_identifier(inp)? {
-      Some(identifier(inp)?)
-    } else {
-      None
-    };
+fn mapping_type_name_inner<'inp, C: SolContext<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, MappingTypeName<C::Text, SimpleSpan, C::Alloc>, C> {
+  let kw_span = inp.expect(sol_kind(SolKind::Mapping))?;
+  let start = kw_span.start();
+  inp.expect(sol_kind(SolKind::LParen))?;
 
-    inp.expect(sol_kind(SolKind::FatArrow))?;
-    let value_type = type_name(inp)?;
-    let value_name = if at_valid_identifier(inp)? {
-      Some(identifier(inp)?)
-    } else {
-      None
-    };
+  let key_type = match peek_sol(inp)? {
+    Some(SolKind::Identifier) => TypeName::UserDefined(identifier_path(inp)?),
+    Some(k) if is_elementary_type_kind(k) => {
+      TypeName::Elementary(elementary_type_name(inp, false)?)
+    }
+    _ => return Err(syntax_err(inp, ExpectedConstruct::MappingKeyType)?),
+  };
+  let key_name = if at_valid_identifier(inp)? {
+    Some(identifier(inp)?)
+  } else {
+    None
+  };
 
-    inp.expect(sol_kind(SolKind::RParen))?;
-    let key_box = inp.boxed(key_type)?;
-    let val_box = inp.boxed(value_type)?;
-    Ok(MappingTypeName::new(
-      inp.since(start),
-      key_box,
-      key_name,
-      val_box,
-      value_name,
-    ))
-  })
+  inp.expect(sol_kind(SolKind::FatArrow))?;
+  let value_type = type_name(inp)?;
+  let value_name = if at_valid_identifier(inp)? {
+    Some(identifier(inp)?)
+  } else {
+    None
+  };
+
+  inp.expect(sol_kind(SolKind::RParen))?;
+  let key_box = inp.boxed(key_type)?;
+  let val_box = inp.boxed(value_type)?;
+  Ok(MappingTypeName::new(
+    inp.since(start),
+    key_box,
+    key_name,
+    val_box,
+    value_name,
+  ))
 }
 
 fn parameter_declaration<'inp, C: SolContext<'inp>>(
@@ -277,56 +299,63 @@ pub fn parameter_list<'inp, C: SolContext<'inp>>(
 pub fn function_type_name<'inp, C: SolContext<'inp>>(
   inp: &mut Input<'inp, C>,
 ) -> PResult<'inp, FunctionTypeName<C::Text, SimpleSpan, C::Alloc>, C> {
-  inp.descend(|inp| {
-    let kw_span = inp.expect(sol_kind(SolKind::Function))?;
-    let start = kw_span.start();
-    let parameters = parameter_list(inp, true)?;
+  inp.descend(function_type_name_inner)
+}
 
-    let mut visibility: Option<Spanned<Visibility, SimpleSpan>> = None;
-    let mut mutability: Option<Spanned<StateMutability, SimpleSpan>> = None;
+fn function_type_name_inner<'inp, C: SolContext<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, FunctionTypeName<C::Text, SimpleSpan, C::Alloc>, C> {
+  let kw_span = inp.expect(sol_kind(SolKind::Function))?;
+  let start = kw_span.start();
+  let parameters = parameter_list(inp, true)?;
 
-    loop {
-      let Some(k) = peek_sol(inp)? else {
-        break;
-      };
-      if let Some(vis) = as_visibility(k) {
-        if let Some(existing) = &visibility {
-          // Stop early for state variables of function type like `function() external public f;`.
-          if matches!(existing.data(), Visibility::External | Visibility::Internal) {
-            break;
-          }
-          let span = inp.take();
-          emit_syntax(inp, span, ExpectedConstruct::DuplicateVisibility)?;
-        } else {
-          let span = inp.take();
-          visibility = Some(Spanned::new(span, vis));
-        }
-      } else if let Some(m) = as_state_mutability(k) {
-        let span = inp.take();
-        if mutability.is_some() {
-          emit_syntax(inp, span, ExpectedConstruct::DuplicateStateMutability)?;
-        } else {
-          mutability = Some(Spanned::new(span, m));
-        }
-      } else {
-        break;
-      }
-    }
+  let mut visibility: Option<Spanned<Visibility, SimpleSpan>> = None;
+  let mut mutability: Option<Spanned<StateMutability, SimpleSpan>> = None;
 
-    let returns = if inp.eat(sol_kind(SolKind::Returns))?.is_some() {
-      Some(parameter_list(inp, false)?)
-    } else {
-      None
+  loop {
+    let Some(k) = peek_sol(inp)? else {
+      break;
     };
+    // Function types accept at most one `internal` or `external` visibility specifier.
+    // Leaving `public`/`private`, or a second `internal`, unconsumed lets state variables such as
+    // `function() public f;` and `function() external internal f;` parse cleanly in one pass,
+    // while invalid placements fail immediately in the caller.
+    if let Some(vis) = as_function_type_visibility(k) {
+      if visibility.is_some() {
+        if vis == Visibility::Internal {
+          break;
+        }
+        let span = inp.take();
+        emit_syntax(inp, span, ExpectedConstruct::DuplicateVisibility)?;
+      } else {
+        let span = inp.take();
+        visibility = Some(Spanned::new(span, vis));
+      }
+    } else if let Some(m) = as_state_mutability(k) {
+      let span = inp.take();
+      if mutability.is_some() {
+        emit_syntax(inp, span, ExpectedConstruct::DuplicateStateMutability)?;
+      } else {
+        mutability = Some(Spanned::new(span, m));
+      }
+    } else {
+      break;
+    }
+  }
 
-    Ok(FunctionTypeName::new(
-      inp.since(start),
-      parameters,
-      visibility,
-      mutability,
-      returns,
-    ))
-  })
+  let returns = if inp.eat(sol_kind(SolKind::Returns))?.is_some() {
+    Some(parameter_list(inp, false)?)
+  } else {
+    None
+  };
+
+  Ok(FunctionTypeName::new(
+    inp.since(start),
+    parameters,
+    visibility,
+    mutability,
+    returns,
+  ))
 }
 
 /// Parses a Solidity type name including any trailing `[len?]` array dimensions.
@@ -339,8 +368,8 @@ pub fn type_name<'inp, C: SolContext<'inp>>(
       Some(k) if is_elementary_type_kind(k) => {
         TypeName::Elementary(elementary_type_name(inp, true)?)
       }
-      Some(SolKind::Function) => TypeName::Function(function_type_name(inp)?),
-      Some(SolKind::Mapping) => TypeName::Mapping(mapping_type_name(inp)?),
+      Some(SolKind::Function) => TypeName::Function(function_type_name_inner(inp)?),
+      Some(SolKind::Mapping) => TypeName::Mapping(mapping_type_name_inner(inp)?),
       Some(SolKind::Identifier) => TypeName::UserDefined(identifier_path(inp)?),
       _ => return Err(syntax_err(inp, ExpectedConstruct::TypeName)?),
     };

@@ -95,181 +95,212 @@ fn statement_inner<'inp, C: SolContext<'inp>>(
   allow_unchecked: bool,
   inside_modifier: bool,
 ) -> PResult<'inp, Statement<C::Text, SimpleSpan, C::Alloc>, C> {
-  inp.descend(|inp| {
-    let Some(kind) = peek_sol(inp)? else {
-      return Err(syntax_err(inp, ExpectedConstruct::Statement)?);
-    };
+  let Some(kind) = peek_sol(inp)? else {
+    return Err(syntax_err(inp, ExpectedConstruct::Statement)?);
+  };
 
-    match kind {
-      SolKind::LBrace | SolKind::Unchecked => {
-        block_inner(inp, allow_unchecked, inside_modifier).map(Statement::Block)
-      }
-      SolKind::If => if_statement(inp, inside_modifier),
-      SolKind::While => while_statement(inp, inside_modifier),
-      SolKind::Do => do_while_statement(inp, inside_modifier),
-      SolKind::For => for_statement(inp, inside_modifier),
-      SolKind::Try => try_statement(inp, inside_modifier),
-      SolKind::Assembly => super::assembly::inline_assembly(inp).map(Statement::InlineAssembly),
-      SolKind::Continue => {
+  match kind {
+    SolKind::LBrace | SolKind::Unchecked => {
+      block_inner(inp, allow_unchecked, inside_modifier).map(Statement::Block)
+    }
+    SolKind::If => if_statement(inp, inside_modifier),
+    SolKind::While => while_statement(inp, inside_modifier),
+    SolKind::Do => do_while_statement(inp, inside_modifier),
+    SolKind::For => for_statement(inp, inside_modifier),
+    SolKind::Try => try_statement(inp, inside_modifier),
+    SolKind::Assembly => super::assembly::inline_assembly(inp).map(Statement::InlineAssembly),
+    SolKind::Continue => {
+      let span = inp.take();
+      inp.expect(sol_kind(SolKind::Semicolon))?;
+      Ok(Statement::Continue(ContinueStatement::new(span)))
+    }
+    SolKind::Break => {
+      let span = inp.take();
+      inp.expect(sol_kind(SolKind::Semicolon))?;
+      Ok(Statement::Break(BreakStatement::new(span)))
+    }
+    SolKind::Return => {
+      let kw = inp.take();
+      let value = if peek_sol(inp)? == Some(SolKind::Semicolon) {
+        None
+      } else {
+        Some(expression(inp)?)
+      };
+      let span = inp.since(kw.start());
+      inp.expect(sol_kind(SolKind::Semicolon))?;
+      Ok(Statement::Return(ReturnStatement::new(span, value)))
+    }
+    SolKind::Emit => {
+      let stmt = emit_statement(inp)?;
+      inp.expect(sol_kind(SolKind::Semicolon))?;
+      Ok(Statement::Emit(stmt))
+    }
+    SolKind::Identifier => {
+      let head_span = inp.head()?.expect("peeked identifier").span();
+      let bytes = span_bytes(inp, head_span);
+      if bytes == b"throw" {
         let span = inp.take();
         inp.expect(sol_kind(SolKind::Semicolon))?;
-        Ok(Statement::Continue(ContinueStatement::new(span)))
+        return Ok(Statement::Throw(ThrowStatement::new(span)));
       }
-      SolKind::Break => {
-        let span = inp.take();
-        inp.expect(sol_kind(SolKind::Semicolon))?;
-        Ok(Statement::Break(BreakStatement::new(span)))
+      if bytes == b"revert" {
+        let [_, second, third] = inp.kinds::<3>()?;
+        if second == Some(sol_kind(SolKind::Identifier))
+          && matches!(
+            third,
+            Some(CombinedKind::Sol(SolKind::LParen | SolKind::Dot))
+          )
+        {
+          let stmt = revert_statement(inp)?;
+          inp.expect(sol_kind(SolKind::Semicolon))?;
+          return Ok(Statement::Revert(stmt));
+        }
       }
-      SolKind::Return => {
-        let kw = inp.take();
-        let value = if peek_sol(inp)? == Some(SolKind::Semicolon) {
-          None
-        } else {
-          Some(expression(inp)?)
-        };
-        let span = inp.since(kw.start());
-        inp.expect(sol_kind(SolKind::Semicolon))?;
-        Ok(Statement::Return(ReturnStatement::new(span, value)))
-      }
-      SolKind::Emit => {
-        let stmt = emit_statement(inp)?;
-        inp.expect(sol_kind(SolKind::Semicolon))?;
-        Ok(Statement::Emit(stmt))
-      }
-      SolKind::Identifier => {
-        let head_span = inp.head()?.expect("peeked identifier").span();
-        let bytes = span_bytes(inp, head_span);
-        if bytes == b"throw" {
+      if inside_modifier && bytes == b"_" {
+        let [_, second] = inp.kinds::<2>()?;
+        if second == Some(sol_kind(SolKind::Semicolon)) {
           let span = inp.take();
           inp.expect(sol_kind(SolKind::Semicolon))?;
-          return Ok(Statement::Throw(ThrowStatement::new(span)));
+          return Ok(Statement::Placeholder(PlaceholderStatement::new(span)));
         }
-        if bytes == b"revert" {
-          let [_, second, third] = inp.kinds::<3>()?;
-          if second == Some(sol_kind(SolKind::Identifier))
-            && matches!(
-              third,
-              Some(CombinedKind::Sol(SolKind::LParen | SolKind::Dot))
-            )
-          {
-            let stmt = revert_statement(inp)?;
-            inp.expect(sol_kind(SolKind::Semicolon))?;
-            return Ok(Statement::Revert(stmt));
-          }
-        }
-        if inside_modifier && bytes == b"_" {
-          let [_, second] = inp.kinds::<2>()?;
-          if second == Some(sol_kind(SolKind::Semicolon)) {
-            let span = inp.take();
-            inp.expect(sol_kind(SolKind::Semicolon))?;
-            return Ok(Statement::Placeholder(PlaceholderStatement::new(span)));
-          }
-        }
-        let stmt = simple_statement(inp)?;
-        inp.expect(sol_kind(SolKind::Semicolon))?;
-        Ok(stmt)
       }
-      _ => {
-        let stmt = simple_statement(inp)?;
-        inp.expect(sol_kind(SolKind::Semicolon))?;
-        Ok(stmt)
-      }
+      let stmt = simple_statement(inp)?;
+      inp.expect(sol_kind(SolKind::Semicolon))?;
+      Ok(stmt)
     }
-  })
+    _ => {
+      let stmt = simple_statement(inp)?;
+      inp.expect(sol_kind(SolKind::Semicolon))?;
+      Ok(stmt)
+    }
+  }
 }
 
 fn if_statement<'inp, C: SolContext<'inp>>(
   inp: &mut Input<'inp, C>,
   inside_modifier: bool,
 ) -> PResult<'inp, Statement<C::Text, SimpleSpan, C::Alloc>, C> {
-  let kw = inp.expect(sol_kind(SolKind::If))?;
-  let open = inp.expect(sol_kind(SolKind::LParen))?;
-  let condition = expression(inp)?;
-  close_delim::<C, SolParenOf<'inp, C>>(inp, open)?;
-  let then_branch = inp.boxed(statement_inner(inp, false, inside_modifier)?)?;
-  let else_branch = if inp.eat(sol_kind(SolKind::Else))?.is_some() {
-    Some(inp.boxed(statement_inner(inp, false, inside_modifier)?)?)
-  } else {
-    None
-  };
-  let stmt = inp.boxed(IfStatement::new(
-    inp.since(kw.start()),
-    condition,
-    then_branch,
-    else_branch,
-  ))?;
-  Ok(Statement::If(stmt))
+  inp.descend(|inp| {
+    // Parse `if (...) ... else if (...) ... else ...` iteratively so arbitrarily long `else if`
+    // chains spend one descent level and O(1) call-stack frames.
+    let mut branches = Vec::new_in(inp.alloc());
+    let mut final_else = None;
+
+    loop {
+      let kw = inp.expect(sol_kind(SolKind::If))?;
+      let open = inp.expect(sol_kind(SolKind::LParen))?;
+      let condition = expression(inp)?;
+      close_delim::<C, SolParenOf<'inp, C>>(inp, open)?;
+      let then_branch = inp.boxed(statement_inner(inp, false, inside_modifier)?)?;
+      inp.push_into(&mut branches, (kw.start(), condition, then_branch))?;
+
+      if inp.eat(sol_kind(SolKind::Else))?.is_none() {
+        break;
+      }
+      if peek_sol(inp)? == Some(SolKind::If) {
+        continue;
+      }
+      final_else = Some(inp.boxed(statement_inner(inp, false, inside_modifier)?)?);
+      break;
+    }
+
+    let mut tail = final_else;
+    loop {
+      let (start, condition, then_branch) = branches.pop().expect("at least one if branch");
+      let end = match &tail {
+        Some(els) => els.span().end(),
+        None => then_branch.span().end(),
+      };
+      let if_stmt = inp.boxed(IfStatement::new(
+        SimpleSpan::new(start, end),
+        condition,
+        then_branch,
+        tail,
+      ))?;
+      let stmt = Statement::If(if_stmt);
+      if branches.is_empty() {
+        return Ok(stmt);
+      }
+      tail = Some(inp.boxed(stmt)?);
+    }
+  })
 }
 
 fn while_statement<'inp, C: SolContext<'inp>>(
   inp: &mut Input<'inp, C>,
   inside_modifier: bool,
 ) -> PResult<'inp, Statement<C::Text, SimpleSpan, C::Alloc>, C> {
-  let kw = inp.expect(sol_kind(SolKind::While))?;
-  let open = inp.expect(sol_kind(SolKind::LParen))?;
-  let condition = expression(inp)?;
-  close_delim::<C, SolParenOf<'inp, C>>(inp, open)?;
-  let body = inp.boxed(statement_inner(inp, false, inside_modifier)?)?;
-  let stmt = inp.boxed(WhileStatement::new(inp.since(kw.start()), condition, body))?;
-  Ok(Statement::While(stmt))
+  inp.descend(|inp| {
+    let kw = inp.expect(sol_kind(SolKind::While))?;
+    let open = inp.expect(sol_kind(SolKind::LParen))?;
+    let condition = expression(inp)?;
+    close_delim::<C, SolParenOf<'inp, C>>(inp, open)?;
+    let body = inp.boxed(statement_inner(inp, false, inside_modifier)?)?;
+    let stmt = inp.boxed(WhileStatement::new(inp.since(kw.start()), condition, body))?;
+    Ok(Statement::While(stmt))
+  })
 }
 
 fn do_while_statement<'inp, C: SolContext<'inp>>(
   inp: &mut Input<'inp, C>,
   inside_modifier: bool,
 ) -> PResult<'inp, Statement<C::Text, SimpleSpan, C::Alloc>, C> {
-  let kw = inp.expect(sol_kind(SolKind::Do))?;
-  let body = inp.boxed(statement_inner(inp, false, inside_modifier)?)?;
-  inp.expect(sol_kind(SolKind::While))?;
-  let open = inp.expect(sol_kind(SolKind::LParen))?;
-  let condition = expression(inp)?;
-  close_delim::<C, SolParenOf<'inp, C>>(inp, open)?;
-  inp.expect(sol_kind(SolKind::Semicolon))?;
-  let stmt = inp.boxed(DoWhileStatement::new(
-    inp.since(kw.start()),
-    body,
-    condition,
-  ))?;
-  Ok(Statement::DoWhile(stmt))
+  inp.descend(|inp| {
+    let kw = inp.expect(sol_kind(SolKind::Do))?;
+    let body = inp.boxed(statement_inner(inp, false, inside_modifier)?)?;
+    inp.expect(sol_kind(SolKind::While))?;
+    let open = inp.expect(sol_kind(SolKind::LParen))?;
+    let condition = expression(inp)?;
+    close_delim::<C, SolParenOf<'inp, C>>(inp, open)?;
+    inp.expect(sol_kind(SolKind::Semicolon))?;
+    let stmt = inp.boxed(DoWhileStatement::new(
+      inp.since(kw.start()),
+      body,
+      condition,
+    ))?;
+    Ok(Statement::DoWhile(stmt))
+  })
 }
 
 fn for_statement<'inp, C: SolContext<'inp>>(
   inp: &mut Input<'inp, C>,
   inside_modifier: bool,
 ) -> PResult<'inp, Statement<C::Text, SimpleSpan, C::Alloc>, C> {
-  let kw = inp.expect(sol_kind(SolKind::For))?;
-  let open = inp.expect(sol_kind(SolKind::LParen))?;
+  inp.descend(|inp| {
+    let kw = inp.expect(sol_kind(SolKind::For))?;
+    let open = inp.expect(sol_kind(SolKind::LParen))?;
 
-  let init = if peek_sol(inp)? == Some(SolKind::Semicolon) {
-    None
-  } else {
-    Some(simple_statement_parts(inp)?)
-  };
-  inp.expect(sol_kind(SolKind::Semicolon))?;
+    let init = if peek_sol(inp)? == Some(SolKind::Semicolon) {
+      None
+    } else {
+      Some(simple_statement_parts(inp)?)
+    };
+    inp.expect(sol_kind(SolKind::Semicolon))?;
 
-  let condition = if peek_sol(inp)? == Some(SolKind::Semicolon) {
-    None
-  } else {
-    Some(expression(inp)?)
-  };
-  inp.expect(sol_kind(SolKind::Semicolon))?;
+    let condition = if peek_sol(inp)? == Some(SolKind::Semicolon) {
+      None
+    } else {
+      Some(expression(inp)?)
+    };
+    inp.expect(sol_kind(SolKind::Semicolon))?;
 
-  let post = if peek_sol(inp)? == Some(SolKind::RParen) {
-    None
-  } else {
-    Some(expression(inp)?)
-  };
-  close_delim::<C, SolParenOf<'inp, C>>(inp, open)?;
+    let post = if peek_sol(inp)? == Some(SolKind::RParen) {
+      None
+    } else {
+      Some(expression(inp)?)
+    };
+    close_delim::<C, SolParenOf<'inp, C>>(inp, open)?;
 
-  let body = inp.boxed(statement_inner(inp, false, inside_modifier)?)?;
-  let stmt = inp.boxed(ForStatement::new(
-    inp.since(kw.start()),
-    init,
-    condition,
-    post,
-    body,
-  ))?;
-  Ok(Statement::For(stmt))
+    let body = inp.boxed(statement_inner(inp, false, inside_modifier)?)?;
+    let stmt = inp.boxed(ForStatement::new(
+      inp.since(kw.start()),
+      init,
+      condition,
+      post,
+      body,
+    ))?;
+    Ok(Statement::For(stmt))
+  })
 }
 
 fn try_statement<'inp, C: SolContext<'inp>>(
