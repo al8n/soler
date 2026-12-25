@@ -1,784 +1,1017 @@
-use super::{Denomination, FixedBytes, Int, Lexsol, Lit, Uint};
-
-use crate::{SourceBridge, TokenBridge, error::sol as error, sol::Solidity};
+use core::marker::PhantomData;
 
 use derive_more::{Display, IsVariant, TryUnwrap, Unwrap};
-use tokit::{
-  SimpleSpan, Source, State, Token as TokenT, logos::Logos, state::tracker::LimitExceeded,
+use tokora::{ScanLookahead, SimpleSpan, Slice, utils::CharLen};
+
+use super::{
+  Denomination, FixedBytes, Int, Lit, Uint,
+  syntactic::{TokenKind as SynKind, classify_sol_word, scan_sol_punct},
+};
+use crate::{
+  error::sol as error,
+  text::{
+    SourceText, block_comment_end, emit_scan_error, ident_end, is_digit, line_comment_end,
+    scan_hex_string_err, scan_hex_string_fast, scan_regular_string_err, scan_regular_string_fast,
+    scan_sol_number_into, scan_unicode_string_err, scan_unicode_string_fast,
+  },
+  tk::{self, Aside, Scan},
 };
 
-use token::token;
+/// The lossless lexer for Solidity.
+pub struct Lexer<S: ?Sized = str>(PhantomData<fn(&S)>);
 
-mod bytes;
-mod str;
-mod token;
+impl<S: ?Sized> Clone for Lexer<S> {
+  #[inline(always)]
+  fn clone(&self) -> Self {
+    *self
+  }
+}
 
-/// The syntactic lexer for Solidity.
-pub type Lexer<'a, S = &'a str> = Lexsol<'a, S, Token<<S as Source<usize>>::Slice<'a>>>;
+impl<S: ?Sized> Copy for Lexer<S> {}
 
-/// The char type used for the syntactic token.
-pub type Char<'a, S> = <<<Lexer<'a, S> as tokit::Lexer<'a>>::Source as Source<usize>>::Slice<
-  'a,
-> as tokit::Slice<'a>>::Char;
-/// The error type for lexing based on syntactic [`Token`].
-pub type Error<'a, S> = error::Error<SyntaxKind, Char<'a, S>, LimitExceeded>;
-/// A collection of errors for syntactic [`Token`].
-pub type Errors<'a, S> = error::Errors<SyntaxKind, Char<'a, S>, LimitExceeded>;
+impl<S: ?Sized> Default for Lexer<S> {
+  #[inline(always)]
+  fn default() -> Self {
+    Self(PhantomData)
+  }
+}
 
-/// The lossless token of Solidity.
-///
-/// Unlike the syntactic lexer, the lossless variant preserves all trivia
-/// (whitespace, comments, exact lexemes) so formatting and diagnostics can be
-/// reconstructed faithfully.
+impl<S: ?Sized> core::fmt::Debug for Lexer<S> {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.write_str("sol::lossless::Lexer")
+  }
+}
+
+/// The character unit of lossless Solidity tokens for source `S`.
+pub type Char<'a, S> = <S as SourceText<'a>>::Unit;
+/// The error type for lossless Solidity lexing over source `S`.
+pub type Error<'a, S> = error::Error<Char<'a, S>>;
+/// The error collection for lossless Solidity lexing over source `S`.
+pub type Errors<'a, S> = error::Errors<Char<'a, S>>;
+
+/// A lossless token of Solidity (includes whitespace and comments).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, IsVariant, TryUnwrap, Unwrap)]
 #[non_exhaustive]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum Token<S> {
-  /// ' '
+  /// `' '`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Space,
-  /// '\t'
+  /// `'\t'`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Tab,
-  /// '\n'
+  /// `'\n'`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   NewLine,
-  /// '\r'
+  /// `'\r'`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   CarriageReturn,
-  /// '\r\n'
+  /// `"\r\n"`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   CarriageReturnNewLine,
-  /// '\f'
+  /// `'\x0C'` (form feed)
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   FormFeed,
 
   // ----- Keywords -----
-  /// The `abstract` keyword.
+  /// `abstract`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Abstract,
-  /// The `address` type keyword.
+  /// `address`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Address,
-  /// The `anonymous` keyword.
+  /// `anonymous`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Anonymous,
-  /// The `as` keyword.
+  /// `as`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   As,
-  /// The `assembly` keyword.
+  /// `assembly`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Assembly,
-  /// The `bool` type keyword.
+  /// `bool`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Bool,
-  /// The `break` keyword.
+  /// `break`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Break,
-  /// The `bytes` keyword (dynamic byte array type).
+  /// `bytes`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Bytes,
-  /// The `calldata` data location keyword.
+  /// `calldata`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Calldata,
-  /// The `catch` keyword.
+  /// `catch`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Catch,
-  /// The `constant` keyword.
+  /// `constant`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Constant,
-  /// The `constructor` keyword.
+  /// `constructor`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Constructor,
-  /// The `continue` keyword.
+  /// `continue`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Continue,
-  /// The `contract` keyword.
+  /// `contract`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Contract,
-  /// The `delete` keyword.
+  /// `delete`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Delete,
-  /// The `do` keyword.
+  /// `do`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Do,
-  /// The `else` keyword.
+  /// `else`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Else,
-  /// The `emit` keyword.
+  /// `emit`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Emit,
-  /// The `enum` keyword.
+  /// `enum`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Enum,
-  /// The `event` keyword.
+  /// `event`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Event,
-  /// The `external` keyword.
+  /// `external`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   External,
-  /// The `fallback` keyword.
+  /// `fallback`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Fallback,
-  /// The `for` keyword.
+  /// `for`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   For,
-  /// The `function` keyword.
+  /// `function`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Function,
-  /// The `if` keyword.
+  /// `if`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   If,
-  /// The `immutable` keyword.
+  /// `immutable`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Immutable,
-  /// The `import` keyword.
+  /// `import`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Import,
-  /// The `indexed` keyword.
+  /// `indexed`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Indexed,
-  /// The `interface` keyword.
+  /// `interface`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Interface,
-  /// The `internal` keyword.
+  /// `internal`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Internal,
-  /// The `is` keyword.
+  /// `is`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Is,
-  /// The `library` keyword.
+  /// `library`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Library,
-  /// The `mapping` keyword.
+  /// `mapping`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Mapping,
-  /// The `memory` keyword.
+  /// `memory`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Memory,
-  /// The `modifier` keyword.
+  /// `modifier`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Modifier,
-  /// The `new` keyword.
+  /// `new`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   New,
-  /// The `override` keyword.
+  /// `override`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Override,
-  /// The `payable` keyword.
+  /// `payable`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Payable,
-  /// The `private` keyword.
+  /// `private`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Private,
-  /// The `public` keyword.
+  /// `public`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Public,
-  /// The `pure` keyword.
+  /// `pure`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Pure,
-  /// The `pragma` keyword.
+  /// `pragma`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Pragma,
-  /// The `receive` keyword.
+  /// `receive`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Receive,
-  /// The `return` keyword.
+  /// `return`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Return,
-  /// The `returns` keyword.
+  /// `returns`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Returns,
-  /// The `storage` keyword.
+  /// `storage`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Storage,
-  /// The `string` keyword.
+  /// `string`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   String,
-  /// The `struct` keyword.
+  /// `struct`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Struct,
-  /// The `try` keyword.
+  /// `try`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Try,
-  /// The `type` keyword.
+  /// `type`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Type,
-  /// The `unchecked` keyword.
+  /// `unchecked`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Unchecked,
-  /// The `using` keyword.
+  /// `using`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Using,
-  /// The `view` keyword.
+  /// `view`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   View,
-  /// The `virtual` keyword.
+  /// `virtual`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Virtual,
-  /// The `while` keyword.
+  /// `while`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   While,
 
-  // ----- Delimiters -----
-  /// "("
+  // ----- Delimiters & operators -----
+  /// `(`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   LParen,
-  /// ")"
+  /// `)`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   RParen,
-  /// "["
+  /// `[`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   LBracket,
-  /// "]"
+  /// `]`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   RBracket,
-  /// "{"
+  /// `{`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   LBrace,
-  /// "}"
+  /// `}`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   RBrace,
-
-  // ----- Punctuation & operators -----
-  /// ":"
+  /// `:`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Colon,
-  /// ";"
+  /// `;`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Semicolon,
-  /// "."
+  /// `.`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Dot,
-  /// "?"
+  /// `?`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Question,
-  /// "=>"
+  /// `=>`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   FatArrow,
-  /// "->"
+  /// `->`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   ThinArrow,
-  /// "="
+  /// `=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Assign,
-  /// "|="
+  /// `|=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   BitOrAssign,
-  /// "&="
+  /// `&=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   BitAndAssign,
-  /// "^="
+  /// `^=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   BitXorAssign,
-  /// "<<="
+  /// `<<=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   ShlAssign,
-  /// ">>="
+  /// `>>=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   SarAssign,
-  /// ">>>="
+  /// `>>>=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   ShrAssign,
-  /// "+="
+  /// `+=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   AddAssign,
-  /// "-="
+  /// `-=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   SubAssign,
-  /// "*="
+  /// `*=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   MulAssign,
-  /// "/="
+  /// `/=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   DivAssign,
-  /// "%="
+  /// `%=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   ModAssign,
-  /// ","
+  /// `,`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Comma,
-  /// "||"
+  /// `||`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Or,
-  /// "&&"
+  /// `&&`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   And,
-  /// "|"
+  /// `|`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   BitOr,
-  /// "&"
+  /// `&`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   BitAnd,
-  /// "^"
+  /// `^`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   BitXor,
-  /// "<<"
+  /// `<<`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Shl,
-  /// ">>"
+  /// `>>`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Sar,
-  /// ">>>"
+  /// `>>>`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Shr,
-  /// "+"
+  /// `+`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Add,
-  /// "-"
+  /// `-`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Sub,
-  /// "*"
+  /// `*`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Mul,
-  /// "/"
+  /// `/`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Div,
-  /// "%"
+  /// `%`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Mod,
-  /// "**"
+  /// `**`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Exp,
-  /// "=="
+  /// `==`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Eq,
-  /// "!="
+  /// `!=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Ne,
-  /// "<"
+  /// `<`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Lt,
-  /// "<="
+  /// `<=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Le,
-  /// ">"
+  /// `>`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Gt,
-  /// ">="
+  /// `>=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Ge,
-  /// "!"
+  /// `!`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Not,
-  /// "~"
+  /// `~`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   BitNot,
-  /// "++"
+  /// `++`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Inc,
-  /// "--"
+  /// `--`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Dec,
 
   // ----- Type-like tokens with payloads -----
-  /// A fixed-size `bytesN` type keyword (e.g. `bytes32`).
+  /// `bytes1`..`bytes32`
   FixedBytes(FixedBytes),
-  /// A denomination literal suffix (e.g. `wei`, `days`).
+  /// Number unit denomination
   Denomination(Denomination),
-  /// A signed integer type keyword (e.g. `int8`).
+  /// `int` / `int8`..`int256`
   Int(Int),
-  /// An unsigned integer type keyword (e.g. `uint8`).
+  /// `uint` / `uint8`..`uint256`
   Uint(Uint),
-  /// A fixed-point signed type keyword (e.g. `fixed128x18`).
+  /// `fixed` / `fixedMxN`
   Fixed(S),
-  /// A fixed-point unsigned type keyword (e.g. `ufixed128x18`).
+  /// `ufixed` / `ufixedMxN`
   UFixed(S),
 
-  // ----- Trivia -----
-  /// Solidity line comment.
+  // ----- Comments, literals & identifiers -----
+  /// Solidity line comment (`//...`).
   LineComment(S),
-  /// Solidity multi-line comment.
+  /// Solidity multi-line comment (`/* ... */`).
   MultiLineComment(S),
-
-  // ----- Literals & identifiers -----
-  /// A literal value: numeric, string, hex string, boolean, etc.
+  /// Solidity literal.
   Lit(Lit<S>),
-  /// An identifier (user-defined name).
+  /// Identifier.
   Identifier(S),
 }
 
-/// The structural kind of a Solidity lossless token.
+/// The payload-free kind of a Solidity lossless token.
 #[derive(Debug, Display, Copy, Clone, PartialEq, Eq, Hash, IsVariant)]
 #[non_exhaustive]
 pub enum TokenKind {
-  /// ' '
+  /// `' '`
+  #[display(" ")]
   Space,
-  /// '\t'
+  /// `'\t'`
+  #[display("\\t")]
   Tab,
-  /// '\n'
+  /// `'\n'`
+  #[display("\\n")]
   NewLine,
-  /// '\r'
+  /// `'\r'`
+  #[display("\\r")]
   CarriageReturn,
-  /// '\r\n'
+  /// `"\r\n"`
+  #[display("\\r\\n")]
   CarriageReturnNewLine,
-  /// '\f'
+  /// `'\x0C'`
+  #[display("\\f")]
   FormFeed,
-
-  // ----- Comments -----
-  /// Solidity line comment.
+  /// Line comment.
+  #[display("line comment")]
   LineComment,
-  /// Solidity multi-line comment.
+  /// Multi-line comment.
+  #[display("multi-line comment")]
   MultiLineComment,
 
-  // ----- Keywords -----
-  /// The `abstract` keyword.
+  /// `abstract`
+  #[display("abstract")]
   Abstract,
-  /// The `address` type keyword.
+  /// `address`
+  #[display("address")]
   Address,
-  /// The `anonymous` keyword.
+  /// `anonymous`
+  #[display("anonymous")]
   Anonymous,
-  /// The `as` keyword.
+  /// `as`
+  #[display("as")]
   As,
-  /// The `assembly` keyword.
+  /// `assembly`
+  #[display("assembly")]
   Assembly,
-  /// The `bool` type keyword.
+  /// `bool`
+  #[display("bool")]
   Bool,
-  /// The `break` keyword.
+  /// `break`
+  #[display("break")]
   Break,
-  /// The `bytes` keyword (dynamic byte array type).
+  /// `bytes`
+  #[display("bytes")]
   Bytes,
-  /// The `calldata` data location keyword.
+  /// `calldata`
+  #[display("calldata")]
   Calldata,
-  /// The `catch` keyword.
+  /// `catch`
+  #[display("catch")]
   Catch,
-  /// The `constant` keyword (legacy).
+  /// `constant`
+  #[display("constant")]
   Constant,
-  /// The `constructor` keyword.
+  /// `constructor`
+  #[display("constructor")]
   Constructor,
-  /// The `continue` keyword.
+  /// `continue`
+  #[display("continue")]
   Continue,
-  /// The `contract` keyword.
+  /// `contract`
+  #[display("contract")]
   Contract,
-  /// The `delete` keyword.
+  /// `delete`
+  #[display("delete")]
   Delete,
-  /// The `do` keyword.
+  /// `do`
+  #[display("do")]
   Do,
-  /// The `else` keyword.
+  /// `else`
+  #[display("else")]
   Else,
-  /// The `emit` keyword.
+  /// `emit`
+  #[display("emit")]
   Emit,
-  /// The `enum` keyword.
+  /// `enum`
+  #[display("enum")]
   Enum,
-  /// The `event` keyword.
+  /// `event`
+  #[display("event")]
   Event,
-  /// The `external` visibility keyword.
+  /// `external`
+  #[display("external")]
   External,
-  /// The `fallback` keyword.
+  /// `fallback`
+  #[display("fallback")]
   Fallback,
-  /// The `for` keyword.
+  /// `for`
+  #[display("for")]
   For,
-  /// The `function` keyword.
+  /// `function`
+  #[display("function")]
   Function,
-  /// The `if` keyword.
+  /// `if`
+  #[display("if")]
   If,
-  /// The `immutable` keyword.
+  /// `immutable`
+  #[display("immutable")]
   Immutable,
-  /// The `import` keyword.
+  /// `import`
+  #[display("import")]
   Import,
-  /// The `indexed` event parameter modifier.
+  /// `indexed`
+  #[display("indexed")]
   Indexed,
-  /// The `interface` keyword.
+  /// `interface`
+  #[display("interface")]
   Interface,
-  /// The `internal` visibility keyword.
+  /// `internal`
+  #[display("internal")]
   Internal,
-  /// The `is` inheritance keyword.
+  /// `is`
+  #[display("is")]
   Is,
-  /// The `library` keyword.
+  /// `library`
+  #[display("library")]
   Library,
-  /// The `mapping` keyword.
+  /// `mapping`
+  #[display("mapping")]
   Mapping,
-  /// The `memory` data location keyword.
+  /// `memory`
+  #[display("memory")]
   Memory,
-  /// The `modifier` keyword.
+  /// `modifier`
+  #[display("modifier")]
   Modifier,
-  /// The `new` keyword.
+  /// `new`
+  #[display("new")]
   New,
-  /// The `override` keyword.
+  /// `override`
+  #[display("override")]
   Override,
-  /// The `payable` keyword.
+  /// `payable`
+  #[display("payable")]
   Payable,
-  /// The `private` visibility keyword.
+  /// `private`
+  #[display("private")]
   Private,
-  /// The `public` visibility keyword.
+  /// `public`
+  #[display("public")]
   Public,
-  /// The `pure` state mutability keyword.
+  /// `pure`
+  #[display("pure")]
   Pure,
-  /// The `pragma` keyword.
+  /// `pragma`
+  #[display("pragma")]
   Pragma,
-  /// The `receive` keyword.
+  /// `receive`
+  #[display("receive")]
   Receive,
-  /// The `return` keyword.
+  /// `return`
+  #[display("return")]
   Return,
-  /// The `returns` keyword.
+  /// `returns`
+  #[display("returns")]
   Returns,
-  /// The `storage` data location keyword.
+  /// `storage`
+  #[display("storage")]
   Storage,
-  /// The `string` type keyword.
+  /// `string`
+  #[display("string")]
   String,
-  /// The `struct` keyword.
+  /// `struct`
+  #[display("struct")]
   Struct,
-  /// The `try` keyword.
+  /// `try`
+  #[display("try")]
   Try,
-  /// The `type` keyword.
+  /// `type`
+  #[display("type")]
   Type,
-  /// The `unchecked` keyword.
+  /// `unchecked`
+  #[display("unchecked")]
   Unchecked,
-  /// The `using` keyword.
+  /// `using`
+  #[display("using")]
   Using,
-  /// The `view` state mutability keyword.
+  /// `view`
+  #[display("view")]
   View,
-  /// The `virtual` keyword.
+  /// `virtual`
+  #[display("virtual")]
   Virtual,
-  /// The `while` keyword.
+  /// `while`
+  #[display("while")]
   While,
 
-  // ----- Delimiters & punctuation -----
-  /// The `(` symbol.
+  /// `(`
+  #[display("(")]
   LParen,
-  /// The `)` symbol.
+  /// `)`
+  #[display(")")]
   RParen,
-  /// The `[` symbol.
+  /// `[`
+  #[display("[")]
   LBracket,
-  /// The `]` symbol.
+  /// `]`
+  #[display("]")]
   RBracket,
-  /// The `{` symbol.
+  /// `{`
+  #[display("{{")]
   LBrace,
-  /// The `}` symbol.
+  /// `}`
+  #[display("}}")]
   RBrace,
-  /// The `:` symbol.
+  /// `:`
+  #[display(":")]
   Colon,
-  /// The `;` symbol.
+  /// `;`
+  #[display(";")]
   Semicolon,
-  /// The `.` symbol.
+  /// `.`
+  #[display(".")]
   Dot,
-  /// The `?` symbol.
+  /// `?`
+  #[display("?")]
   Question,
-  /// The `=>` fat arrow.
+  /// `=>`
+  #[display("=>")]
   FatArrow,
-  /// The `->` thin arrow.
+  /// `->`
+  #[display("->")]
   ThinArrow,
-  /// The `=` assignment operator.
+  /// `=`
+  #[display("=")]
   Assign,
-
-  // ----- Compound assignment operators -----
-  /// The `|=` operator.
+  /// `|=`
+  #[display("|=")]
   BitOrAssign,
-  /// The `&=` operator.
+  /// `&=`
+  #[display("&=")]
   BitAndAssign,
-  /// The `^=` operator.
+  /// `^=`
+  #[display("^=")]
   BitXorAssign,
-  /// The `<<=` operator.
+  /// `<<=`
+  #[display("<<=")]
   ShlAssign,
-  /// The `>>=` arithmetic right-shift assign operator.
+  /// `>>=`
+  #[display(">>=")]
   SarAssign,
-  /// The `>>>=` logical right-shift assign operator.
+  /// `>>>=`
+  #[display(">>>=")]
   ShrAssign,
-  /// The `+=` operator.
+  /// `+=`
+  #[display("+=")]
   AddAssign,
-  /// The `-=` operator.
+  /// `-=`
+  #[display("-=")]
   SubAssign,
-  /// The `*=` operator.
+  /// `*=`
+  #[display("*=")]
   MulAssign,
-  /// The `/=` operator.
+  /// `/=`
+  #[display("/=")]
   DivAssign,
-  /// The `%=` operator.
+  /// `%=`
+  #[display("%=")]
   ModAssign,
-
-  /// The `,` symbol.
+  /// `,`
+  #[display(",")]
   Comma,
-
-  // ----- Logical & bitwise operators -----
-  /// The `||` logical-or operator.
+  /// `||`
+  #[display("||")]
   Or,
-  /// The `&&` logical-and operator.
+  /// `&&`
+  #[display("&&")]
   And,
-  /// The `|` bitwise-or operator.
+  /// `|`
+  #[display("|")]
   BitOr,
-  /// The `&` bitwise-and operator.
+  /// `&`
+  #[display("&")]
   BitAnd,
-  /// The `^` bitwise-xor operator.
+  /// `^`
+  #[display("^")]
   BitXor,
-  /// The `<<` shift-left operator.
+  /// `<<`
+  #[display("<<")]
   Shl,
-  /// The `>>` arithmetic right-shift operator.
+  /// `>>`
+  #[display(">>")]
   Sar,
-  /// The `>>>` logical right-shift operator.
+  /// `>>>`
+  #[display(">>>")]
   Shr,
-
-  // ----- Arithmetic operators -----
-  /// The `+` operator.
+  /// `+`
+  #[display("+")]
   Add,
-  /// The `-` operator.
+  /// `-`
+  #[display("-")]
   Sub,
-  /// The `*` operator.
+  /// `*`
+  #[display("*")]
   Mul,
-  /// The `/` operator.
+  /// `/`
+  #[display("/")]
   Div,
-  /// The `%` operator.
+  /// `%`
+  #[display("%")]
   Mod,
-  /// The `**` exponentiation operator.
+  /// `**`
+  #[display("**")]
   Exp,
-
-  // ----- Comparison operators -----
-  /// The `==` equality operator.
+  /// `==`
+  #[display("==")]
   Eq,
-  /// The `!=` inequality operator.
+  /// `!=`
+  #[display("!=")]
   Ne,
-  /// The `<` operator.
+  /// `<`
+  #[display("<")]
   Lt,
-  /// The `<=` operator.
+  /// `<=`
+  #[display("<=")]
   Le,
-  /// The `>` operator.
+  /// `>`
+  #[display(">")]
   Gt,
-  /// The `>=` operator.
+  /// `>=`
+  #[display(">=")]
   Ge,
-
-  // ----- Unary operators -----
-  /// The `!` logical-negation operator.
+  /// `!`
+  #[display("!")]
   Not,
-  /// The `~` bitwise-negation operator.
+  /// `~`
+  #[display("~")]
   BitNot,
-  /// The `++` increment operator.
+  /// `++`
+  #[display("++")]
   Inc,
-  /// The `--` decrement operator.
+  /// `--`
+  #[display("--")]
   Dec,
 
-  // ----- Type-like & literal-ish kinds -----
-  /// A fixed-size `bytesN` type keyword (e.g. `bytes32`).
+  /// `bytesN`
   FixedBytes(FixedBytes),
-  /// A denomination suffix (e.g. `wei`, `gwei`, `ether`, time units).
+  /// Denomination
   Denomination(Denomination),
-  /// A signed integer type keyword (e.g. `int8`, `int256`).
+  /// `intN`
   Int(Int),
-  /// An unsigned integer type keyword (e.g. `uint8`, `uint256`).
+  /// `uintN`
   Uint(Uint),
-  /// A signed fixed-point type keyword (e.g. `fixed128x18`).
+  /// `fixed` / `fixedMxN`
+  #[display("fixed")]
   Fixed,
-  /// An unsigned fixed-point type keyword (e.g. `ufixed128x18`).
+  /// `ufixed` / `ufixedMxN`
+  #[display("ufixed")]
   UFixed,
-
-  // ----- Literals & identifiers -----
-  /// A literal value (numeric, string, hex string, boolean, etc.).
+  /// Literal
   Lit(Lit),
-  /// An identifier (user-defined name).
+  /// Identifier
+  #[display("identifier")]
   Identifier,
 }
 
+impl From<SynKind> for TokenKind {
+  #[inline(always)]
+  fn from(kind: SynKind) -> Self {
+    match kind {
+      SynKind::Abstract => Self::Abstract,
+      SynKind::Address => Self::Address,
+      SynKind::Anonymous => Self::Anonymous,
+      SynKind::As => Self::As,
+      SynKind::Assembly => Self::Assembly,
+      SynKind::Bool => Self::Bool,
+      SynKind::Break => Self::Break,
+      SynKind::Bytes => Self::Bytes,
+      SynKind::Calldata => Self::Calldata,
+      SynKind::Catch => Self::Catch,
+      SynKind::Constant => Self::Constant,
+      SynKind::Constructor => Self::Constructor,
+      SynKind::Continue => Self::Continue,
+      SynKind::Contract => Self::Contract,
+      SynKind::Delete => Self::Delete,
+      SynKind::Do => Self::Do,
+      SynKind::Else => Self::Else,
+      SynKind::Emit => Self::Emit,
+      SynKind::Enum => Self::Enum,
+      SynKind::Event => Self::Event,
+      SynKind::External => Self::External,
+      SynKind::Fallback => Self::Fallback,
+      SynKind::For => Self::For,
+      SynKind::Function => Self::Function,
+      SynKind::If => Self::If,
+      SynKind::Immutable => Self::Immutable,
+      SynKind::Import => Self::Import,
+      SynKind::Indexed => Self::Indexed,
+      SynKind::Interface => Self::Interface,
+      SynKind::Internal => Self::Internal,
+      SynKind::Is => Self::Is,
+      SynKind::Library => Self::Library,
+      SynKind::Mapping => Self::Mapping,
+      SynKind::Memory => Self::Memory,
+      SynKind::Modifier => Self::Modifier,
+      SynKind::New => Self::New,
+      SynKind::Override => Self::Override,
+      SynKind::Payable => Self::Payable,
+      SynKind::Private => Self::Private,
+      SynKind::Public => Self::Public,
+      SynKind::Pure => Self::Pure,
+      SynKind::Pragma => Self::Pragma,
+      SynKind::Receive => Self::Receive,
+      SynKind::Return => Self::Return,
+      SynKind::Returns => Self::Returns,
+      SynKind::Storage => Self::Storage,
+      SynKind::String => Self::String,
+      SynKind::Struct => Self::Struct,
+      SynKind::Try => Self::Try,
+      SynKind::Type => Self::Type,
+      SynKind::Unchecked => Self::Unchecked,
+      SynKind::Using => Self::Using,
+      SynKind::View => Self::View,
+      SynKind::Virtual => Self::Virtual,
+      SynKind::While => Self::While,
+      SynKind::LParen => Self::LParen,
+      SynKind::RParen => Self::RParen,
+      SynKind::LBracket => Self::LBracket,
+      SynKind::RBracket => Self::RBracket,
+      SynKind::LBrace => Self::LBrace,
+      SynKind::RBrace => Self::RBrace,
+      SynKind::Colon => Self::Colon,
+      SynKind::Semicolon => Self::Semicolon,
+      SynKind::Dot => Self::Dot,
+      SynKind::Question => Self::Question,
+      SynKind::FatArrow => Self::FatArrow,
+      SynKind::ThinArrow => Self::ThinArrow,
+      SynKind::Assign => Self::Assign,
+      SynKind::BitOrAssign => Self::BitOrAssign,
+      SynKind::BitAndAssign => Self::BitAndAssign,
+      SynKind::BitXorAssign => Self::BitXorAssign,
+      SynKind::ShlAssign => Self::ShlAssign,
+      SynKind::SarAssign => Self::SarAssign,
+      SynKind::ShrAssign => Self::ShrAssign,
+      SynKind::AddAssign => Self::AddAssign,
+      SynKind::SubAssign => Self::SubAssign,
+      SynKind::MulAssign => Self::MulAssign,
+      SynKind::DivAssign => Self::DivAssign,
+      SynKind::ModAssign => Self::ModAssign,
+      SynKind::Comma => Self::Comma,
+      SynKind::Or => Self::Or,
+      SynKind::And => Self::And,
+      SynKind::BitOr => Self::BitOr,
+      SynKind::BitAnd => Self::BitAnd,
+      SynKind::BitXor => Self::BitXor,
+      SynKind::Shl => Self::Shl,
+      SynKind::Sar => Self::Sar,
+      SynKind::Shr => Self::Shr,
+      SynKind::Add => Self::Add,
+      SynKind::Sub => Self::Sub,
+      SynKind::Mul => Self::Mul,
+      SynKind::Div => Self::Div,
+      SynKind::Mod => Self::Mod,
+      SynKind::Exp => Self::Exp,
+      SynKind::Eq => Self::Eq,
+      SynKind::Ne => Self::Ne,
+      SynKind::Lt => Self::Lt,
+      SynKind::Le => Self::Le,
+      SynKind::Gt => Self::Gt,
+      SynKind::Ge => Self::Ge,
+      SynKind::Not => Self::Not,
+      SynKind::BitNot => Self::BitNot,
+      SynKind::Inc => Self::Inc,
+      SynKind::Dec => Self::Dec,
+      SynKind::FixedBytes(fb) => Self::FixedBytes(fb),
+      SynKind::Denomination(d) => Self::Denomination(d),
+      SynKind::Int(i) => Self::Int(i),
+      SynKind::Uint(u) => Self::Uint(u),
+      SynKind::Fixed => Self::Fixed,
+      SynKind::UFixed => Self::UFixed,
+      SynKind::Lit(lit) => Self::Lit(lit),
+      SynKind::Identifier => Self::Identifier,
+    }
+  }
+}
+
 impl<S> Token<S> {
-  /// Returns the structural kind of this token.
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  /// Returns the payload-free kind of this token.
+  #[inline]
   pub const fn kind(&self) -> TokenKind {
     match self {
       Self::Space => TokenKind::Space,
@@ -787,6 +1020,8 @@ impl<S> Token<S> {
       Self::CarriageReturn => TokenKind::CarriageReturn,
       Self::CarriageReturnNewLine => TokenKind::CarriageReturnNewLine,
       Self::FormFeed => TokenKind::FormFeed,
+      Self::LineComment(_) => TokenKind::LineComment,
+      Self::MultiLineComment(_) => TokenKind::MultiLineComment,
       Self::Abstract => TokenKind::Abstract,
       Self::Address => TokenKind::Address,
       Self::Anonymous => TokenKind::Anonymous,
@@ -897,249 +1132,458 @@ impl<S> Token<S> {
       Self::Uint(v) => TokenKind::Uint(*v),
       Self::Fixed(_) => TokenKind::Fixed,
       Self::UFixed(_) => TokenKind::UFixed,
-      Self::LineComment(_) => TokenKind::LineComment,
-      Self::MultiLineComment(_) => TokenKind::MultiLineComment,
       Self::Lit(v) => TokenKind::Lit(v.unit()),
       Self::Identifier(_) => TokenKind::Identifier,
     }
   }
+
+  /// Returns `true` if this token is whitespace or a comment.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn is_trivia(&self) -> bool {
+    matches!(
+      self,
+      Self::Space
+        | Self::Tab
+        | Self::NewLine
+        | Self::CarriageReturn
+        | Self::CarriageReturnNewLine
+        | Self::FormFeed
+        | Self::LineComment(_)
+        | Self::MultiLineComment(_)
+    )
+  }
 }
 
-super::syntax_kind!(
-  /// The syntax kind for Solidity.
-  enum SyntaxKind {}
-);
-
-impl<'inp, S> tokit::Lexer<'inp> for Lexsol<'inp, S, Token<S::Slice<'inp>>>
+impl<'inp, S> tokora::Token<'inp> for Token<S>
 where
-  Token<S::Slice<'inp>>: TokenBridge<'inp, Kind = TokenKind>,
-  <Token<S::Slice<'inp>> as TokenT<'inp>>::Error: From<<<Token<S::Slice<'inp>> as TokenBridge<'inp>>::Logos as Logos<'inp>>::Error>
-    + From<<<<Token<S::Slice<'inp>> as TokenBridge<'inp>>::Logos as Logos<'inp>>::Extras as State>::Error>,
-  <Token<S::Slice<'inp>> as TokenBridge<'inp>>::Logos: Logos<'inp, Source = <S as SourceBridge<'inp>>::Logos>,
-  <<Token<S::Slice<'inp>> as TokenBridge<'inp>>::Logos as Logos<'inp>>::Extras: State + Default,
-  S: SourceBridge<'inp>,
+  S: Slice<'inp> + Clone + core::fmt::Debug + 'inp,
+  S::Char: crate::text::CharUnit,
 {
-  type State = <<Token<S::Slice<'inp>> as TokenBridge<'inp>>::Logos as Logos<'inp>>::Extras;
-  type Source = S;
-  type Token = Token<S::Slice<'inp>>;
-  type Span = SimpleSpan;
-  type Offset = usize;
+  type Kind = TokenKind;
+  type Error = error::Errors<S::Char>;
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn new(input: &'inp Self::Source) -> Self {
-    let inner = tokit::logos::Lexer::new(input.to_logos_source());
-    Self { input, inner }
+  const SURFACES_TRIVIA: bool = true;
+  const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::Unbounded;
+
+  #[inline(always)]
+  fn kind(&self) -> Self::Kind {
+    Token::kind(self)
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn with_state(input: &'inp Self::Source, state: Self::State) -> Self {
-    let inner = tokit::logos::Lexer::with_extras(input.to_logos_source(), state);
-    Self { input, inner }
+  #[inline(always)]
+  fn is_trivia(&self) -> bool {
+    Token::is_trivia(self)
   }
+}
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn check(&self) -> Result<(), <Self::Token as tokit::Token<'inp>>::Error> {
-    self.inner.extras.check().map_err(Into::into)
-  }
+/// Core Solidity lossless scanning function, reused by the combined mode-switching lexer.
+#[inline(always)]
+pub(crate) fn scan_sol_lossless<'inp, S, K, Tok, OutErr>(
+  src: &'inp S,
+  at: usize,
+  out: &mut Aside<Tok, OutErr>,
+  map_kind: fn(TokenKind) -> K,
+  wrap_err: fn(error::Errors<S::Unit>) -> OutErr,
+) -> Scan<K>
+where
+  S: SourceText<'inp> + ?Sized,
+{
+  let bytes = src.octets();
+  let Some(&byte) = bytes.get(at) else {
+    return Scan::End { at };
+  };
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn state(&self) -> &Self::State {
-    &self.inner.extras
-  }
-
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn state_mut(&mut self) -> &mut Self::State {
-    &mut self.inner.extras
-  }
-
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn into_state(self) -> Self::State {
-    self.inner.extras
-  }
-
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn source(&self) -> &'inp Self::Source {
-    self.input
-  }
-
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn span(&self) -> Self::Span {
-    self.inner.span().into()
-  }
-
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn slice(&self) -> <Self::Source as tokit::Source<Self::Offset>>::Slice<'inp> {
-    let span = self.inner.span();
-    self
-      .input
-      .slice(&span.start..&span.end)
-      .expect("slice of the current lexer span should not be None")
-  }
-
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn lex(&mut self) -> Option<Result<Self::Token, <Self::Token as tokit::Token<'inp>>::Error>> {
-    match self.inner.next() {
-      Some(Ok(tok)) => match self.check() {
-        Ok(_) => Some(Ok(
-          match <Token<S::Slice<'inp>> as TokenBridge<'inp>>::kind(&tok) {
-            TokenKind::Abstract => Token::Abstract,
-            TokenKind::Address => Token::Address,
-            TokenKind::Anonymous => Token::Anonymous,
-            TokenKind::As => Token::As,
-            TokenKind::Assembly => Token::Assembly,
-            TokenKind::Bool => Token::Bool,
-            TokenKind::Break => Token::Break,
-            TokenKind::Bytes => Token::Bytes,
-            TokenKind::Calldata => Token::Calldata,
-            TokenKind::Catch => Token::Catch,
-            TokenKind::Constant => Token::Constant,
-            TokenKind::Constructor => Token::Constructor,
-            TokenKind::Continue => Token::Continue,
-            TokenKind::Contract => Token::Contract,
-            TokenKind::Delete => Token::Delete,
-            TokenKind::Do => Token::Do,
-            TokenKind::Else => Token::Else,
-            TokenKind::Emit => Token::Emit,
-            TokenKind::Enum => Token::Enum,
-            TokenKind::Event => Token::Event,
-            TokenKind::External => Token::External,
-            TokenKind::Fallback => Token::Fallback,
-            TokenKind::For => Token::For,
-            TokenKind::Function => Token::Function,
-            TokenKind::If => Token::If,
-            TokenKind::Immutable => Token::Immutable,
-            TokenKind::Import => Token::Import,
-            TokenKind::Indexed => Token::Indexed,
-            TokenKind::Interface => Token::Interface,
-            TokenKind::Internal => Token::Internal,
-            TokenKind::Is => Token::Is,
-            TokenKind::Library => Token::Library,
-            TokenKind::Mapping => Token::Mapping,
-            TokenKind::Memory => Token::Memory,
-            TokenKind::Modifier => Token::Modifier,
-            TokenKind::New => Token::New,
-            TokenKind::Override => Token::Override,
-            TokenKind::Payable => Token::Payable,
-            TokenKind::Private => Token::Private,
-            TokenKind::Public => Token::Public,
-            TokenKind::Pure => Token::Pure,
-            TokenKind::Pragma => Token::Pragma,
-            TokenKind::Receive => Token::Receive,
-            TokenKind::Return => Token::Return,
-            TokenKind::Returns => Token::Returns,
-            TokenKind::Storage => Token::Storage,
-            TokenKind::String => Token::String,
-            TokenKind::Struct => Token::Struct,
-            TokenKind::Try => Token::Try,
-            TokenKind::Type => Token::Type,
-            TokenKind::Unchecked => Token::Unchecked,
-            TokenKind::Using => Token::Using,
-            TokenKind::View => Token::View,
-            TokenKind::Virtual => Token::Virtual,
-            TokenKind::While => Token::While,
-            TokenKind::LParen => Token::LParen,
-            TokenKind::RParen => Token::RParen,
-            TokenKind::LBracket => Token::LBracket,
-            TokenKind::RBracket => Token::RBracket,
-            TokenKind::LBrace => Token::LBrace,
-            TokenKind::RBrace => Token::RBrace,
-            TokenKind::Colon => Token::Colon,
-            TokenKind::Semicolon => Token::Semicolon,
-            TokenKind::Dot => Token::Dot,
-            TokenKind::Question => Token::Question,
-            TokenKind::FatArrow => Token::FatArrow,
-            TokenKind::ThinArrow => Token::ThinArrow,
-            TokenKind::Assign => Token::Assign,
-            TokenKind::BitOrAssign => Token::BitOrAssign,
-            TokenKind::BitAndAssign => Token::BitAndAssign,
-            TokenKind::BitXorAssign => Token::BitXorAssign,
-            TokenKind::ShlAssign => Token::ShlAssign,
-            TokenKind::SarAssign => Token::SarAssign,
-            TokenKind::ShrAssign => Token::ShrAssign,
-            TokenKind::AddAssign => Token::AddAssign,
-            TokenKind::SubAssign => Token::SubAssign,
-            TokenKind::MulAssign => Token::MulAssign,
-            TokenKind::DivAssign => Token::DivAssign,
-            TokenKind::ModAssign => Token::ModAssign,
-            TokenKind::Comma => Token::Comma,
-            TokenKind::Or => Token::Or,
-            TokenKind::And => Token::And,
-            TokenKind::BitOr => Token::BitOr,
-            TokenKind::BitAnd => Token::BitAnd,
-            TokenKind::BitXor => Token::BitXor,
-            TokenKind::Shl => Token::Shl,
-            TokenKind::Sar => Token::Sar,
-            TokenKind::Shr => Token::Shr,
-            TokenKind::Add => Token::Add,
-            TokenKind::Sub => Token::Sub,
-            TokenKind::Mul => Token::Mul,
-            TokenKind::Div => Token::Div,
-            TokenKind::Mod => Token::Mod,
-            TokenKind::Exp => Token::Exp,
-            TokenKind::Eq => Token::Eq,
-            TokenKind::Ne => Token::Ne,
-            TokenKind::Lt => Token::Lt,
-            TokenKind::Le => Token::Le,
-            TokenKind::Gt => Token::Gt,
-            TokenKind::Ge => Token::Ge,
-            TokenKind::Not => Token::Not,
-            TokenKind::BitNot => Token::BitNot,
-            TokenKind::Inc => Token::Inc,
-            TokenKind::Dec => Token::Dec,
-            TokenKind::FixedBytes(fixed_bytes) => Token::FixedBytes(fixed_bytes),
-            TokenKind::Denomination(denomination) => Token::Denomination(denomination),
-            TokenKind::Int(int) => Token::Int(int),
-            TokenKind::Uint(uint) => Token::Uint(uint),
-            TokenKind::Fixed => Token::Fixed(self.slice()),
-            TokenKind::UFixed => Token::UFixed(self.slice()),
-            TokenKind::Lit(lit) => Token::Lit(lit.map(|_| self.slice())),
-            TokenKind::Identifier => Token::Identifier(self.slice()),
-            TokenKind::CarriageReturn => Token::CarriageReturn,
-            TokenKind::CarriageReturnNewLine => Token::CarriageReturnNewLine,
-            TokenKind::FormFeed => Token::FormFeed,
-            TokenKind::NewLine => Token::NewLine,
-            TokenKind::Space => Token::Space,
-            TokenKind::Tab => Token::Tab,
-            TokenKind::LineComment => Token::LineComment(self.slice()),
-            TokenKind::MultiLineComment => Token::MultiLineComment(self.slice()),
+  match byte {
+    b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
+      let end = ident_end(bytes, at);
+      let word = &bytes[at..end];
+      if word.len() == 3
+        && word == b"hex"
+        && let Some(&quote @ (b'"' | b'\'')) = bytes.get(end)
+      {
+        return match scan_hex_string_fast(bytes, at, quote) {
+          Some(hex_end) => Scan::Token {
+            kind: map_kind(if quote == b'"' {
+              TokenKind::Lit(Lit::lit_double_quoted_hex_string(()))
+            } else {
+              TokenKind::Lit(Lit::lit_single_quoted_hex_string(()))
+            }),
+            start: at,
+            end: hex_end,
+          },
+          None => scan_hex_string_err::<S::Unit, error::Error<S::Unit>, _, _, _>(
+            src.text(),
+            bytes,
+            at,
+            quote,
+            out,
+            wrap_err,
+          ),
+        };
+      }
+      if word.len() == 7
+        && word == b"unicode"
+        && let Some(&quote @ (b'"' | b'\'')) = bytes.get(end)
+      {
+        return match scan_unicode_string_fast(bytes, at, quote) {
+          Some(uni_end) => Scan::Token {
+            kind: map_kind(if quote == b'"' {
+              TokenKind::Lit(Lit::lit_double_quoted_unicode_string(()))
+            } else {
+              TokenKind::Lit(Lit::lit_single_quoted_unicode_string(()))
+            }),
+            start: at,
+            end: uni_end,
+          },
+          None => {
+            scan_unicode_string_err::<S::Unit, _, _, _>(src.text(), bytes, at, quote, out, wrap_err)
           }
-        )),
-        Err(e) => Some(Err(e)),
-      },
-      Some(Err(err)) => Some(Err(err.into())),
-      None => None,
+        };
+      }
+      return Scan::Token {
+        kind: map_kind(classify_sol_word(word).into()),
+        start: at,
+        end,
+      };
+    }
+    b' ' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::Space),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'\t' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::Tab),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'\n' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::NewLine),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'\r' => {
+      if bytes.get(at + 1) == Some(&b'\n') {
+        return Scan::Token {
+          kind: map_kind(TokenKind::CarriageReturnNewLine),
+          start: at,
+          end: at + 2,
+        };
+      }
+      return Scan::Token {
+        kind: map_kind(TokenKind::CarriageReturn),
+        start: at,
+        end: at + 1,
+      };
+    }
+    0x0C => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::FormFeed),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'0'..=b'9' => {
+      return scan_sol_number_into(
+        bytes,
+        at,
+        map_kind(TokenKind::Lit(Lit::lit_decimal(()))),
+        map_kind(TokenKind::Lit(Lit::lit_hexadecimal(()))),
+        out,
+        wrap_err,
+      );
+    }
+    b'.' if bytes.get(at + 1).copied().is_some_and(is_digit) => {
+      return scan_sol_number_into(
+        bytes,
+        at,
+        map_kind(TokenKind::Lit(Lit::lit_decimal(()))),
+        map_kind(TokenKind::Lit(Lit::lit_hexadecimal(()))),
+        out,
+        wrap_err,
+      );
+    }
+    b'"' | b'\'' => {
+      return match scan_regular_string_fast(bytes, at, byte) {
+        Some((end, false)) => Scan::Token {
+          kind: map_kind(if byte == b'"' {
+            TokenKind::Lit(Lit::lit_double_quoted_regular_string(()))
+          } else {
+            TokenKind::Lit(Lit::lit_single_quoted_regular_string(()))
+          }),
+          start: at,
+          end,
+        },
+        Some((end, true)) => Scan::Token {
+          kind: map_kind(if byte == b'"' {
+            TokenKind::Lit(Lit::lit_empty_double_quoted_string(()))
+          } else {
+            TokenKind::Lit(Lit::lit_empty_single_quoted_string(()))
+          }),
+          start: at,
+          end,
+        },
+        None => scan_regular_string_err::<S::Unit, error::Error<S::Unit>, _, _, _>(
+          src.text(),
+          bytes,
+          at,
+          byte,
+          out,
+          wrap_err,
+        ),
+      };
+    }
+    b'/' => match bytes.get(at + 1) {
+      Some(&b'/') => {
+        return Scan::Token {
+          kind: map_kind(TokenKind::LineComment),
+          start: at,
+          end: line_comment_end(bytes, at),
+        };
+      }
+      Some(&b'*') => {
+        return match block_comment_end(bytes, at) {
+          Ok(end) => Scan::Token {
+            kind: map_kind(TokenKind::MultiLineComment),
+            start: at,
+            end,
+          },
+          Err(end) => {
+            let err = error::Error::unclosed_block_comment(SimpleSpan::new(at, end));
+            emit_scan_error(out, err.into(), wrap_err, at, end, end)
+          }
+        };
+      }
+      Some(&b'=') => {
+        return Scan::Token {
+          kind: map_kind(TokenKind::DivAssign),
+          start: at,
+          end: at + 2,
+        };
+      }
+      _ => {
+        return Scan::Token {
+          kind: map_kind(TokenKind::Div),
+          start: at,
+          end: at + 1,
+        };
+      }
+    },
+    _ => {
+      if let Some((kind, end)) = scan_sol_punct(bytes, at, byte) {
+        return Scan::Token {
+          kind: map_kind(kind.into()),
+          start: at,
+          end,
+        };
+      }
     }
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn bump(&mut self, n: &Self::Offset) {
-    self.inner.bump(*n);
+  let ch = src.unit_at(at);
+  let end = at + ch.char_len();
+  emit_scan_error(
+    out,
+    error::Error::unknown_char(ch, at).into(),
+    wrap_err,
+    at,
+    end,
+    end,
+  )
+}
+
+/// Builds a Solidity lossless [`Token`] from its kind and source slice.
+#[inline(always)]
+pub(crate) fn make_sol_lossless_token<S>(kind: TokenKind, text: S) -> Token<S> {
+  match kind {
+    TokenKind::Space => Token::Space,
+    TokenKind::Tab => Token::Tab,
+    TokenKind::NewLine => Token::NewLine,
+    TokenKind::CarriageReturn => Token::CarriageReturn,
+    TokenKind::CarriageReturnNewLine => Token::CarriageReturnNewLine,
+    TokenKind::FormFeed => Token::FormFeed,
+    TokenKind::LineComment => Token::LineComment(text),
+    TokenKind::MultiLineComment => Token::MultiLineComment(text),
+    TokenKind::Abstract => Token::Abstract,
+    TokenKind::Address => Token::Address,
+    TokenKind::Anonymous => Token::Anonymous,
+    TokenKind::As => Token::As,
+    TokenKind::Assembly => Token::Assembly,
+    TokenKind::Bool => Token::Bool,
+    TokenKind::Break => Token::Break,
+    TokenKind::Bytes => Token::Bytes,
+    TokenKind::Calldata => Token::Calldata,
+    TokenKind::Catch => Token::Catch,
+    TokenKind::Constant => Token::Constant,
+    TokenKind::Constructor => Token::Constructor,
+    TokenKind::Continue => Token::Continue,
+    TokenKind::Contract => Token::Contract,
+    TokenKind::Delete => Token::Delete,
+    TokenKind::Do => Token::Do,
+    TokenKind::Else => Token::Else,
+    TokenKind::Emit => Token::Emit,
+    TokenKind::Enum => Token::Enum,
+    TokenKind::Event => Token::Event,
+    TokenKind::External => Token::External,
+    TokenKind::Fallback => Token::Fallback,
+    TokenKind::For => Token::For,
+    TokenKind::Function => Token::Function,
+    TokenKind::If => Token::If,
+    TokenKind::Immutable => Token::Immutable,
+    TokenKind::Import => Token::Import,
+    TokenKind::Indexed => Token::Indexed,
+    TokenKind::Interface => Token::Interface,
+    TokenKind::Internal => Token::Internal,
+    TokenKind::Is => Token::Is,
+    TokenKind::Library => Token::Library,
+    TokenKind::Mapping => Token::Mapping,
+    TokenKind::Memory => Token::Memory,
+    TokenKind::Modifier => Token::Modifier,
+    TokenKind::New => Token::New,
+    TokenKind::Override => Token::Override,
+    TokenKind::Payable => Token::Payable,
+    TokenKind::Private => Token::Private,
+    TokenKind::Public => Token::Public,
+    TokenKind::Pure => Token::Pure,
+    TokenKind::Pragma => Token::Pragma,
+    TokenKind::Receive => Token::Receive,
+    TokenKind::Return => Token::Return,
+    TokenKind::Returns => Token::Returns,
+    TokenKind::Storage => Token::Storage,
+    TokenKind::String => Token::String,
+    TokenKind::Struct => Token::Struct,
+    TokenKind::Try => Token::Try,
+    TokenKind::Type => Token::Type,
+    TokenKind::Unchecked => Token::Unchecked,
+    TokenKind::Using => Token::Using,
+    TokenKind::View => Token::View,
+    TokenKind::Virtual => Token::Virtual,
+    TokenKind::While => Token::While,
+    TokenKind::LParen => Token::LParen,
+    TokenKind::RParen => Token::RParen,
+    TokenKind::LBracket => Token::LBracket,
+    TokenKind::RBracket => Token::RBracket,
+    TokenKind::LBrace => Token::LBrace,
+    TokenKind::RBrace => Token::RBrace,
+    TokenKind::Colon => Token::Colon,
+    TokenKind::Semicolon => Token::Semicolon,
+    TokenKind::Dot => Token::Dot,
+    TokenKind::Question => Token::Question,
+    TokenKind::FatArrow => Token::FatArrow,
+    TokenKind::ThinArrow => Token::ThinArrow,
+    TokenKind::Assign => Token::Assign,
+    TokenKind::BitOrAssign => Token::BitOrAssign,
+    TokenKind::BitAndAssign => Token::BitAndAssign,
+    TokenKind::BitXorAssign => Token::BitXorAssign,
+    TokenKind::ShlAssign => Token::ShlAssign,
+    TokenKind::SarAssign => Token::SarAssign,
+    TokenKind::ShrAssign => Token::ShrAssign,
+    TokenKind::AddAssign => Token::AddAssign,
+    TokenKind::SubAssign => Token::SubAssign,
+    TokenKind::MulAssign => Token::MulAssign,
+    TokenKind::DivAssign => Token::DivAssign,
+    TokenKind::ModAssign => Token::ModAssign,
+    TokenKind::Comma => Token::Comma,
+    TokenKind::Or => Token::Or,
+    TokenKind::And => Token::And,
+    TokenKind::BitOr => Token::BitOr,
+    TokenKind::BitAnd => Token::BitAnd,
+    TokenKind::BitXor => Token::BitXor,
+    TokenKind::Shl => Token::Shl,
+    TokenKind::Sar => Token::Sar,
+    TokenKind::Shr => Token::Shr,
+    TokenKind::Add => Token::Add,
+    TokenKind::Sub => Token::Sub,
+    TokenKind::Mul => Token::Mul,
+    TokenKind::Div => Token::Div,
+    TokenKind::Mod => Token::Mod,
+    TokenKind::Exp => Token::Exp,
+    TokenKind::Eq => Token::Eq,
+    TokenKind::Ne => Token::Ne,
+    TokenKind::Lt => Token::Lt,
+    TokenKind::Le => Token::Le,
+    TokenKind::Gt => Token::Gt,
+    TokenKind::Ge => Token::Ge,
+    TokenKind::Not => Token::Not,
+    TokenKind::BitNot => Token::BitNot,
+    TokenKind::Inc => Token::Inc,
+    TokenKind::Dec => Token::Dec,
+    TokenKind::FixedBytes(fb) => Token::FixedBytes(fb),
+    TokenKind::Denomination(d) => Token::Denomination(d),
+    TokenKind::Int(i) => Token::Int(i),
+    TokenKind::Uint(u) => Token::Uint(u),
+    TokenKind::Fixed => Token::Fixed(text),
+    TokenKind::UFixed => Token::UFixed(text),
+    TokenKind::Lit(lit) => Token::Lit(lit.map(|()| text)),
+    TokenKind::Identifier => Token::Identifier(text),
   }
 }
 
-impl super::super::sealed::Sealed for Solidity<SyntaxKind> {
-  const INIT: Self = Solidity::new();
-  const NAME: &'static str = "solidity";
-  const DECIMAL_NUMBER_PATTERN: &'static str = r"0|[1-9](_?[0-9_])*";
-  const HEX_NUMBER_PATTERN: &'static str = r"0x[0-9a-fA-F_]+";
+impl<'inp, S> tk::Lexer<'inp> for Lexer<S>
+where
+  S: SourceText<'inp> + ?Sized,
+{
+  type Offset = usize;
+  type Source = S;
+  type Token = Token<S::Piece>;
+  type State = ();
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  #[inline(always)]
+  fn scan(
+    src: &'inp Self::Source,
+    at: Self::Offset,
+    (): &mut Self::State,
+    out: &mut Aside<Self::Token, tk::LexErrorOf<'inp, Self>>,
+    (): &mut Self::Scratch,
+  ) -> Scan<TokenKind> {
+    scan_sol_lossless(
+      src,
+      at,
+      out,
+      core::convert::identity,
+      core::convert::identity,
+    )
+  }
+
+  #[inline(always)]
+  fn token(kind: TokenKind, text: S::Piece) -> Self::Token {
+    make_sol_lossless_token(kind, text)
+  }
 }
 
-#[cfg(not(feature = "rowan"))]
-impl tokit::syntax::Language for Solidity<SyntaxKind> {
+super::syntax_kind!(
+  /// Syntax kinds for lossless Solidity trees.
+  enum SyntaxKind {
+    /// Line comment syntax kind.
+    LineComment,
+    /// Multi-line comment syntax kind.
+    MultiLineComment,
+  }
+);
+
+#[cfg(not(feature = "rowan_0_17"))]
+impl tokora::syntax::Language for super::Solidity<SyntaxKind> {
   type SyntaxKind = SyntaxKind;
 }
 
-#[cfg(feature = "rowan")]
+#[cfg(feature = "rowan_0_17")]
 #[cfg_attr(docsrs, doc(cfg(feature = "rowan")))]
 const _: () = {
-  use rowan::{Language, SyntaxKind as RowanSyntaxKind};
+  use rowan_0_17::{Language, SyntaxKind as RowanSyntaxKind};
 
-  impl Language for Solidity<SyntaxKind> {
+  impl Language for super::Solidity<SyntaxKind> {
     type Kind = SyntaxKind;
 
     #[cfg_attr(not(tarpaulin), inline(always))]
     fn kind_from_raw(raw: RowanSyntaxKind) -> Self::Kind {
-      unsafe { core::mem::transmute::<u16, Self::Kind>(raw.0) }
+      SyntaxKind::from_raw(raw.0).expect("valid Solidity lossless syntax kind")
     }
 
     #[cfg_attr(not(tarpaulin), inline(always))]

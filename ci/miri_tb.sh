@@ -1,26 +1,13 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+set -euo pipefail
 
-# Check if TARGET and CONFIG_FLAGS are provided, otherwise panic
-if [ -z "$1" ]; then
-  echo "Error: TARGET is not provided"
-  exit 1
-fi
+TARGET="${1:-x86_64-unknown-linux-gnu}"
 
-if [ -z "$2" ]; then
-  echo "Error: CONFIG_FLAGS are not provided"
-  exit 1
-fi
-
-TARGET=$1
-CONFIG_FLAGS=$2
-
-rustup toolchain install nightly --component miri
+rustup toolchain install nightly --component miri --component rust-src
 rustup override set nightly
 cargo miri setup
 
 export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbolic-alignment-check -Zmiri-tree-borrows"
-export RUSTFLAGS="--cfg test_$CONFIG_FLAGS"
 
-cargo miri test --tests --target $TARGET --lib
-
+cargo miri test --target "$TARGET" -p lexsol --no-default-features --features std,solidity,yul,evm,bytes_1,hipstr_0_8,packvec_0_2
+cargo miri test --target "$TARGET" -p paryul --all-features

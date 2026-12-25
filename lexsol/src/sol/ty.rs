@@ -1,4 +1,5 @@
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
+use tokora::types::{LitFalse, LitTrue};
 
 pub use denomination::*;
 pub use fixed_bytes::*;
@@ -6,7 +7,6 @@ pub use int::*;
 pub use keywords::*;
 pub use reserved::*;
 pub use string::*;
-use tokit::types::{LitFalse, LitTrue};
 pub use uint::*;
 
 use crate::types::{LitBool, LitDecimal, LitHexStr, LitHexadecimal, LitNumber, LitRegularStr};
@@ -19,19 +19,19 @@ mod reserved;
 mod string;
 mod uint;
 
-/// The literal of Solidity
+/// A Solidity literal.
 ///
-/// Spec: [Solidity literals](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulLiteral)
+/// Spec: [Solidity literals](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.literal)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, IsVariant, Unwrap, TryUnwrap)]
 #[non_exhaustive]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum Lit<S = ()> {
-  /// The boolean literal
+  /// Boolean literal (`true` or `false`).
   Boolean(LitBool<S>),
-  /// The string literal
+  /// String literal (empty, regular, hex, or unicode).
   String(LitStr<S>),
-  /// The number literal
+  /// Number literal (decimal/rational/scientific or hexadecimal).
   Number(LitNumber<S>),
 }
 
@@ -74,66 +74,99 @@ impl<S> core::convert::From<LitUnicodeStr<S>> for Lit<S> {
 }
 
 impl<S> Lit<S> {
-  #[inline]
-  pub(super) const fn lit_true(s: S) -> Self {
-    Self::Boolean(LitBool::True(LitTrue::with_data((), s)))
-  }
-  #[inline]
-  pub(super) const fn lit_false(s: S) -> Self {
-    Self::Boolean(LitBool::False(LitFalse::with_data((), s)))
+  /// Creates a `true` literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_true(s: S) -> Self {
+    Self::Boolean(LitBool::True(LitTrue::new((), s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_decimal(s: S) -> Self {
+  /// Creates a `false` literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_false(s: S) -> Self {
+    Self::Boolean(LitBool::False(LitFalse::new((), s)))
+  }
+
+  /// Creates a decimal number literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_decimal(s: S) -> Self {
     Self::Number(LitNumber::Decimal(LitDecimal::new(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_hexadecimal(s: S) -> Self {
+  /// Creates a hexadecimal number literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_hexadecimal(s: S) -> Self {
     Self::Number(LitNumber::Hexadecimal(LitHexadecimal::new(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_empty_single_quoted_string(s: S) -> Self {
+  /// Creates an empty single-quoted string literal (`''`).
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_empty_single_quoted_string(s: S) -> Self {
     Self::String(LitStr::Empty(LitEmptyStr::single(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_empty_double_quoted_string(s: S) -> Self {
+  /// Creates an empty double-quoted string literal (`""`).
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_empty_double_quoted_string(s: S) -> Self {
     Self::String(LitStr::Empty(LitEmptyStr::double(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_single_quoted_regular_string(s: S) -> Self {
+  /// Creates a single-quoted regular string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_single_quoted_regular_string(s: S) -> Self {
     Self::String(LitStr::Regular(LitRegularStr::single(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_double_quoted_regular_string(s: S) -> Self {
+  /// Creates a double-quoted regular string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_double_quoted_regular_string(s: S) -> Self {
     Self::String(LitStr::Regular(LitRegularStr::double(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_single_quoted_hex_string(s: S) -> Self {
+  /// Creates a single-quoted hex string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_single_quoted_hex_string(s: S) -> Self {
     Self::String(LitStr::Hex(LitHexStr::single(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_double_quoted_hex_string(s: S) -> Self {
+  /// Creates a double-quoted hex string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_double_quoted_hex_string(s: S) -> Self {
     Self::String(LitStr::Hex(LitHexStr::double(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_single_quoted_unicode_string(s: S) -> Self {
+  /// Creates a single-quoted unicode string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_single_quoted_unicode_string(s: S) -> Self {
     Self::String(LitStr::Unicode(LitUnicodeStr::single(s)))
   }
 
-  #[inline]
-  pub(super) const fn lit_double_quoted_unicode_string(s: S) -> Self {
+  /// Creates a double-quoted unicode string literal.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn lit_double_quoted_unicode_string(s: S) -> Self {
     Self::String(LitStr::Unicode(LitUnicodeStr::double(s)))
   }
 
-  /// Maps the inner source of the literal to another type
+  /// Returns a reference to the inner source slice.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn source_ref(&self) -> &S {
+    match self {
+      Self::Boolean(b) => b.source_ref(),
+      Self::String(s) => s.source_ref(),
+      Self::Number(n) => n.source_ref(),
+    }
+  }
+
+  /// Consumes the literal and returns its inner source slice.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub fn into_data(self) -> S {
+    match self {
+      Self::Boolean(b) => b.into_data(),
+      Self::String(s) => s.into_data(),
+      Self::Number(n) => n.into_data(),
+    }
+  }
+
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn map<F, U>(self, f: F) -> Lit<U>
   where
@@ -146,7 +179,7 @@ impl<S> Lit<S> {
     }
   }
 
-  /// Returns the unit of the literal
+  /// Returns a payload-free copy of this literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn unit(&self) -> Lit {
     match self {

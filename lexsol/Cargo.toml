@@ -5,32 +5,50 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/lexsol"
-description = "Lexsol crate"
+description = "Zero-copy Solidity and Yul lexers"
 
 [features]
 default = ["std", "evm", "yul", "solidity"]
-alloc = ["tokit/alloc"]
-std = ["tokit/std"]
+alloc = ["tokora/alloc", "packvec_0_2?/alloc"]
+std = [
+  "tokora/std",
+  "thiserror/std",
+  "bytes_1?/std",
+  "hipstr_0_8?/std",
+  "packvec_0_2?/std",
+]
 
 yul = []
 solidity = []
 evm = []
 
-bytes = ["dep:bytes", "tokit/bytes"]
-hipstr = ["dep:hipstr", "tokit/hipstr"]
-rowan = ["dep:rowan", "tokit/rowan"]
+bytes = ["bytes_1"]
+bytes_1 = ["dep:bytes_1", "tokora/bytes_1"]
+hipstr = ["hipstr_0_8"]
+hipstr_0_8 = ["dep:hipstr_0_8", "tokora/hipstr_0_8"]
+packvec = ["packvec_0_2"]
+packvec_0_2 = ["dep:packvec_0_2", "tokora/packvec_0_2"]
+rowan = ["rowan_0_17"]
+rowan_0_17 = ["dep:rowan_0_17", "tokora/rowan_0_17"]
 
 [dependencies]
-tokit.workspace = true
+tokora.workspace = true
 paste.workspace = true
 thiserror.workspace = true
 derive_more.workspace = true
 
-bytes = { workspace = true, optional = true }
-hipstr = { workspace = true, optional = true }
-rowan = { workspace = true, optional = true }
+bytes_1 = { workspace = true, optional = true }
+hipstr_0_8 = { workspace = true, optional = true }
+packvec_0_2 = { workspace = true, optional = true }
+rowan_0_17 = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokora = { workspace = true, features = ["conformance"] }
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

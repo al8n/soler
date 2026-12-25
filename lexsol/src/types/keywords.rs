@@ -1,16 +1,4 @@
-macro_rules! keyword {
-  ($(($name:ident, $syntax_tree_display: literal, $keyword:literal)),+$(,)?) => {
-    paste::paste! {
-      $(
-        tokit::keyword! {
-          ($name, $syntax_tree_display, $keyword)
-        }
-      )*
-    }
-  }
-}
-
-keyword! {
+tokora::keyword! {
   (Default, "default_KW", "default"),
   (Function, "function_KW", "function"),
   (For, "for_KW", "for"),

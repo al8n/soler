@@ -1,69 +1,57 @@
 use core::marker::PhantomData;
+
 use derive_more::Display;
-use tokit::{Lexer, logos};
 
 pub use ty::*;
 
-use crate::sealed::TokenBridge;
-
-/// The lossless lexer for Solidity
+/// Lossless Solidity lexer (preserves all whitespace and comments).
 pub mod lossless;
-/// The syntactic lexer for Solidity
+/// Syntactic Solidity lexer (skips whitespace and comments).
 pub mod syntactic;
 
-mod handlers;
 mod ty;
 
-/// The lexer for Solidity
-pub struct Lexsol<'inp, S, T: TokenBridge<'inp>> {
-  input: &'inp S,
-  inner: logos::Lexer<'inp, T::Logos>,
-}
+/// The Solidity language marker.
+#[derive(Display)]
+#[display("solidity")]
+pub struct Solidity<Kind = ()>(PhantomData<Kind>);
 
-impl<'inp, S, T> Clone for Lexsol<'inp, S, T>
-where
-  T: TokenBridge<'inp>,
-  logos::Lexer<'inp, T::Logos>: Clone,
-{
+impl<Kind> Clone for Solidity<Kind> {
   #[cfg_attr(not(tarpaulin), inline(always))]
   fn clone(&self) -> Self {
-    Self {
-      input: self.input,
-      inner: self.inner.clone(),
-    }
+    *self
   }
 }
 
-impl<'inp, S, T> Iterator for Lexsol<'inp, S, T>
-where
-  Self: tokit::Lexer<'inp, Token = T>,
-  T: TokenBridge<'inp>,
-{
-  type Item = Result<T, <T as tokit::Token<'inp>>::Error>;
+impl<Kind> Copy for Solidity<Kind> {}
 
+impl<Kind> PartialEq for Solidity<Kind> {
   #[cfg_attr(not(tarpaulin), inline(always))]
-  fn next(&mut self) -> Option<Self::Item> {
-    self.lex()
+  fn eq(&self, _: &Self) -> bool {
+    true
   }
 }
 
-impl<'inp, S, T> Iterator for &mut Lexsol<'inp, S, T>
-where
-  Self: tokit::Lexer<'inp, Token = T>,
-  T: TokenBridge<'inp>,
-{
-  type Item = Result<T, <T as tokit::Token<'inp>>::Error>;
+impl<Kind> Eq for Solidity<Kind> {}
 
+impl<Kind> PartialOrd for Solidity<Kind> {
   #[cfg_attr(not(tarpaulin), inline(always))]
-  fn next(&mut self) -> Option<Self::Item> {
-    self.lex()
+  fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+    Some(self.cmp(other))
   }
 }
 
-/// The Solidity language
-#[derive(Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[display("solidity")]
-pub struct Solidity<Kind>(PhantomData<Kind>);
+impl<Kind> Ord for Solidity<Kind> {
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  fn cmp(&self, _: &Self) -> core::cmp::Ordering {
+    core::cmp::Ordering::Equal
+  }
+}
+
+impl<Kind> core::hash::Hash for Solidity<Kind> {
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  fn hash<H: core::hash::Hasher>(&self, _: &mut H) {}
+}
 
 impl<Kind> Default for Solidity<Kind> {
   #[cfg_attr(not(tarpaulin), inline(always))]
@@ -73,7 +61,7 @@ impl<Kind> Default for Solidity<Kind> {
 }
 
 impl<Kind> Solidity<Kind> {
-  /// Creates a new Solidity language instance
+  /// Creates a new Solidity language marker.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn new() -> Self {
     Self(PhantomData)
@@ -83,8 +71,15 @@ impl<Kind> Solidity<Kind> {
 impl<Kind> core::fmt::Debug for Solidity<Kind> {
   #[cfg_attr(not(tarpaulin), inline(always))]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "Solidity")
+    f.write_str("Solidity")
   }
+}
+
+impl<Kind: 'static> crate::sealed::Sealed for Solidity<Kind> {
+  const INIT: Self = Self::new();
+  const NAME: &'static str = "solidity";
+  const DECIMAL_NUMBER_PATTERN: &'static str = r"0|[1-9](_?[0-9])*";
+  const HEX_NUMBER_PATTERN: &'static str = r"0x[0-9a-fA-F](_?[0-9a-fA-F])*";
 }
 
 macro_rules! syntax_kind {
@@ -97,181 +92,72 @@ macro_rules! syntax_kind {
       )*
     }
   ) => {
-    paste::paste! {
-      $(#[$meta])*
-      #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::IsVariant)]
-      #[non_exhaustive]
-      #[repr(u16)]
-      #[allow(non_camel_case_types)]
-      pub enum $kind {
-        $(
-          $(#[$variant_meta])*
-          $name,
-        )*
+    $(#[$meta])*
+    #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::IsVariant)]
+    #[non_exhaustive]
+    #[repr(u16)]
+    #[allow(non_camel_case_types)]
+    pub enum $kind {
+      $(
+        $(#[$variant_meta])*
+        $name,
+      )*
 
-        // ========= Punctuation =========
-        /// Yul left brace '{'
-        LBrace,
-        /// Yul right brace '}'
-        RBrace,
-        /// Yul left parenthesis '('
-        LParen,
-        /// Yul right parenthesis ')'
-        RParen,
-        /// Yul comma ','
-        Comma,
-        /// Yul dot '.'
-        Dot,
+      /// Left brace `{`.
+      LBrace,
+      /// Right brace `}`.
+      RBrace,
+      /// Left parenthesis `(`.
+      LParen,
+      /// Right parenthesis `)`.
+      RParen,
+      /// Left bracket `[`.
+      LBracket,
+      /// Right bracket `]`.
+      RBracket,
+      /// Comma `,`.
+      Comma,
+      /// Dot `.`.
+      Dot,
+      /// Colon `:`.
+      Colon,
+      /// Semicolon `;`.
+      Semicolon,
+      /// Identifier.
+      Identifier,
+      /// Literal.
+      Lit,
+      /// Statement.
+      Statement,
+      /// Block.
+      Block,
+      /// Expression.
+      Expression,
+    }
 
-        // ========= Operators =========
-        /// Yul assignment operator ':='
-        ColonAssign,
-        /// Yul thin arrow '->'
-        ThinArrow,
-
-        // ========= Keywords =========
-        /// Yul keyword 'function'
-        function_KW,
-        /// Yul keyword 'switch'
-        switch_KW,
-        /// Yul keyword 'case'
-        case_KW,
-        /// Yul keyword 'default'
-        default_KW,
-        /// Yul keyword 'for'
-        for_KW,
-        /// Yul keyword 'if'
-        if_KW,
-        /// Yul keyword 'let'
-        let_KW,
-        /// Yul keyword 'break'
-        break_KW,
-        /// Yul keyword 'continue'
-        continue_KW,
-        /// Yul keyword 'leave'
-        leave_KW,
-
-        /// Yul switch case keyword, either 'case' or 'default'
-        SwitchCaseKeyword,
-
-        // ========= Nodes =========
-        /// Statement
-        ///
-        /// Spec: [Yul Statement](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulStatement)
-        Statement,
-
-        /// Block
-        ///
-        /// Spec: [Yul Block](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulBlock)
-        Block,
-
-        /// Single variable declaration
-        ///
-        /// Spec: [Yul Single Variable Declaration](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulVariableDeclaration)
-        SingleVariableDeclaration,
-
-        /// Multiple variables declaration
-        ///
-        /// Spec: [Yul Multiple Variables Declaration](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulVariableDeclaration)
-        MultipleVariablesDeclaration,
-
-        /// Variable Declaration
-        ///
-        /// Spec: [Yul variable Declaration](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulVariableDeclaration)
-        VariableDeclaration,
-
-        /// Single target assignment
-        ///
-        /// Spec: [Yul Single Target Assignment](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulAssignment)
-        SingleTargetAssignment,
-
-        /// Multiple targets assignment
-        ///
-        /// Spec: [Yul Multiple Target Assignment](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulAssignment)
-        MultipleTargetAssignment,
-
-        /// Assignment
-        ///
-        /// Spec: [Yul Assignment](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulAssignment)
-        Assignment,
-
-        /// If statement
-        ///
-        /// Spec: [Yul If Statement](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulIfStatement)
-        IfStatement,
-
-        /// For Statement
-        ///
-        /// Spec: [Yul For Statement](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulForStatement)
-        ForStatement,
-
-        /// Switch Statement
-        ///
-        /// Spec: [Yul Switch Statements](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulSwitchStatement)
-        SwitchStatement,
-
-        /// Function definition
-        ///
-        /// Spec: [Yul Function Definition](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulFunctionDefinition)
-        FunctionDefinition,
-
-        /// Path segment
-        PathSegment,
-
-        /// Path
-        ///
-        /// Spec: [Yul Path](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulPath)
-        Path,
-
-        /// The name of a function call
-        ///
-        /// Spec: [Yul Function Call Name](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulFunctionCall)
-        FunctionName,
-
-        /// Function call
-        ///
-        /// Spec: [Yul Function Call](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulFunctionCall)
-        FunctionCall,
-
-        /// Boolean literal
-        ///
-        /// Spec: [Yul boolean literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulBoolean)
-        LitBool,
-
-        /// Decimal literal
-        ///
-        /// Spec: [Yul decimal literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulDecimalNumber)
-        LitDecimal,
-
-        /// Hexadecimal literal
-        ///
-        /// Spec: [Yul hexadecimal literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulHexNumber)
-        LitHexadecimal,
-
-        /// String literal
-        ///
-        /// Spec: [Yul string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulStringLiteral)
-        LitString,
-
-        /// Hex string literal
-        ///
-        /// Spec: [Yul hex string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.HexString)
-        LitHexString,
-
-        /// Literal
-        ///
-        /// Spec: [Yul Literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulLiteral)
-        Lit,
-
-        /// Expression
-        ///
-        /// Spec: [Yul Expression](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulExpression)
-        Expression,
-
-        /// Identifier
-        ///
-        /// Spec: [Yul identifier](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulIdentifier)
-        Identifier,
+    impl $kind {
+      /// Converts a raw `u16` discriminant back into a syntax kind without `unsafe`.
+      #[cfg_attr(not(tarpaulin), inline)]
+      pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+          $( x if x == Self::$name as u16 => Some(Self::$name), )*
+          x if x == Self::LBrace as u16 => Some(Self::LBrace),
+          x if x == Self::RBrace as u16 => Some(Self::RBrace),
+          x if x == Self::LParen as u16 => Some(Self::LParen),
+          x if x == Self::RParen as u16 => Some(Self::RParen),
+          x if x == Self::LBracket as u16 => Some(Self::LBracket),
+          x if x == Self::RBracket as u16 => Some(Self::RBracket),
+          x if x == Self::Comma as u16 => Some(Self::Comma),
+          x if x == Self::Dot as u16 => Some(Self::Dot),
+          x if x == Self::Colon as u16 => Some(Self::Colon),
+          x if x == Self::Semicolon as u16 => Some(Self::Semicolon),
+          x if x == Self::Identifier as u16 => Some(Self::Identifier),
+          x if x == Self::Lit as u16 => Some(Self::Lit),
+          x if x == Self::Statement as u16 => Some(Self::Statement),
+          x if x == Self::Block as u16 => Some(Self::Block),
+          x if x == Self::Expression as u16 => Some(Self::Expression),
+          _ => None,
+        }
       }
     }
   };

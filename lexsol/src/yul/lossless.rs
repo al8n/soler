@@ -1,252 +1,370 @@
+use core::marker::PhantomData;
+
 use derive_more::{Display, IsVariant, TryUnwrap, Unwrap};
-use token::token;
-#[cfg(feature = "evm")]
-use tokit::Require;
-use tokit::{
-  state::tracker::LimitExceeded,
-  token::{IdentifierToken, KeywordToken, LitToken, OperatorToken, PunctuatorToken},
-  utils::cmp::Equivalent,
+use tokora::{
+  ScanLookahead, SimpleSpan, Slice,
+  punct::{Arrow, CloseBrace, CloseParen, ColonEqual, Comma, Dot, OpenBrace, OpenParen},
+  token::{IdentifierToken, KeywordToken, LitToken, PunctuatorToken},
+  utils::CharLen,
 };
 
-use super::{Lexyul, Lit};
-
+#[cfg(feature = "evm")]
+use super::EvmBuiltinFunction;
+use super::{Lit, syntactic::TokenKind as SynKind};
 use crate::{
+  EvmVersion, State,
   error::yul as error,
+  text::{
+    SourceText, block_comment_end, emit_scan_error, ident_end, line_comment_end,
+    scan_hex_string_err, scan_hex_string_fast, scan_regular_string_err, scan_regular_string_fast,
+    scan_yul_number_err, scan_yul_number_fast,
+  },
+  tk::{self, Aside, Scan},
   types::{LitBool, LitNumber},
 };
 
-mod bytes;
-mod str;
-mod token;
+/// The lossless lexer for Yul.
+pub struct Lexer<S: ?Sized = str>(PhantomData<fn(&S)>);
 
-/// The syntactic lexer for Yul.
-pub type Lexer<'a, S = &'a str> = Lexyul<'a, S, Token<<S as tokit::Source<usize>>::Slice<'a>>>;
+impl<S: ?Sized> Clone for Lexer<S> {
+  #[inline(always)]
+  fn clone(&self) -> Self {
+    *self
+  }
+}
 
-/// The char type used for the syntactic token.
-pub type Char<'a, S> = <<<Lexer<'a, S> as tokit::Lexer<'a>>::Source as tokit::Source<usize>>::Slice<
-  'a,
-> as tokit::Slice<'a>>::Char;
-/// The error type for lexing based on lossless [`Token`].
-pub type Error<'a, S> = error::Error<Char<'a, S>, LimitExceeded>;
-/// A collection of errors for lossless [`Token`].
-pub type Errors<'a, S> = error::Errors<Char<'a, S>, LimitExceeded>;
+impl<S: ?Sized> Copy for Lexer<S> {}
 
-/// The lossless token of Yul
+impl<S: ?Sized> Default for Lexer<S> {
+  #[inline(always)]
+  fn default() -> Self {
+    Self(PhantomData)
+  }
+}
+
+impl<S: ?Sized> core::fmt::Debug for Lexer<S> {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.write_str("yul::lossless::Lexer")
+  }
+}
+
+/// The character unit of lossless Yul tokens for source `S`.
+pub type Char<'a, S> = <S as SourceText<'a>>::Unit;
+/// The error type for lossless Yul lexing over source `S`.
+pub type Error<'a, S> = error::Error<Char<'a, S>>;
+/// The error collection for lossless Yul lexing over source `S`.
+pub type Errors<'a, S> = error::Errors<Char<'a, S>>;
+
+/// A lossless token of Yul (includes whitespace and comments).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, IsVariant, TryUnwrap, Unwrap)]
 #[non_exhaustive]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum Token<S> {
-  /// ' '
+  /// `' '`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Space,
-  /// '\t'
+  /// `'\t'`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Tab,
-  /// '\n'
+  /// `'\n'`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   NewLine,
-  /// '\r'
+  /// `'\r'`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   CarriageReturn,
-  /// '\r\n'
+  /// `"\r\n"`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   CarriageReturnNewLine,
-  /// '\f'
+  /// `'\x0C'` (form feed)
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   FormFeed,
 
-  /// ":="
+  /// `:=`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   ColonAssign,
-  /// "->"
+  /// `->`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   ThinArrow,
-  /// "{"
+  /// `{`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   LBrace,
-  /// "}"
+  /// `}`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   RBrace,
-  /// "("
+  /// `(`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   LParen,
-  /// ")"
+  /// `)`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   RParen,
-  /// "."
+  /// `.`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Dot,
-  /// ","
+  /// `,`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Comma,
-  /// "leave"
+  /// `leave`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Leave,
-  /// "continue"
+  /// `continue`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Continue,
-  /// "break"
+  /// `break`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Break,
-  /// "switch"
+  /// `switch`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Switch,
-  /// "case"
+  /// `case`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Case,
-  /// "default"
+  /// `default`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Default,
-  /// "function"
+  /// `function`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Function,
-  /// "let"
+  /// `let`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   Let,
-  /// "if"
+  /// `if`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   If,
-  /// "for"
+  /// `for`
   #[unwrap(ignore)]
   #[try_unwrap(ignore)]
   For,
 
-  /// Yul line comment.
+  /// Yul line comment (`//...`).
   LineComment(S),
-
-  /// Yul multi-line comment.
+  /// Yul multi-line comment (`/* ... */`).
   MultiLineComment(S),
-
-  /// Yul identifier
-  ///
-  /// Spec: [Yul identifier](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulIdentifier)
+  /// Yul identifier.
   Identifier(S),
-  /// Yul literal
-  ///
-  /// Spec: [Yul literals](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulLiteral)
+  /// Yul literal.
   Lit(Lit<S>),
-
-  /// Yul EVM built-in function
-  ///
-  /// Spec: [Yul evm built-in functions](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulEVMBuiltin)
+  /// Yul EVM built-in function.
   #[cfg(feature = "evm")]
   #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]
-  EvmBuiltin(super::EvmBuiltinFunction<S>),
+  EvmBuiltin(EvmBuiltinFunction<S>),
 }
 
-/// The kind of Yul lossless token
+/// The payload-free kind of a Yul lossless token.
 #[derive(Debug, Display, Copy, Clone, PartialEq, Eq, Hash, IsVariant)]
 #[non_exhaustive]
 pub enum TokenKind {
-  /// ' '
+  /// `' '`
+  #[display(" ")]
   Space,
-  /// '\t'
+  /// `'\t'`
+  #[display("\\t")]
   Tab,
-  /// '\n'
+  /// `'\n'`
+  #[display("\\n")]
   NewLine,
-  /// '\r'
+  /// `'\r'`
+  #[display("\\r")]
   CarriageReturn,
-  /// '\r\n'
+  /// `"\r\n"`
+  #[display("\\r\\n")]
   CarriageReturnNewLine,
-  /// '\f'
+  /// `'\x0C'`
+  #[display("\\f")]
   FormFeed,
 
-  /// ":="
+  /// `:=`
+  #[display(":=")]
   ColonAssign,
-  /// "->"
+  /// `->`
+  #[display("->")]
   ThinArrow,
-  /// "{"
+  /// `{`
+  #[display("{{")]
   LBrace,
-  /// "}"
+  /// `}`
+  #[display("}}")]
   RBrace,
-  /// "("
+  /// `(`
+  #[display("(")]
   LParen,
-  /// ")"
+  /// `)`
+  #[display(")")]
   RParen,
-  /// "."
+  /// `.`
+  #[display(".")]
   Dot,
-  /// ","
+  /// `,`
+  #[display(",")]
   Comma,
-  /// "leave"
+  /// `leave`
+  #[display("leave")]
   Leave,
-  /// "continue"
+  /// `continue`
+  #[display("continue")]
   Continue,
-  /// "break"
+  /// `break`
+  #[display("break")]
   Break,
-  /// "switch"
+  /// `switch`
+  #[display("switch")]
   Switch,
-  /// "case"
+  /// `case`
+  #[display("case")]
   Case,
-  /// "default"
+  /// `default`
+  #[display("default")]
   Default,
-  /// "function"
+  /// `function`
+  #[display("function")]
   Function,
-  /// "let"
+  /// `let`
+  #[display("let")]
   Let,
-  /// "if"
+  /// `if`
+  #[display("if")]
   If,
-  /// "for"
+  /// `for`
+  #[display("for")]
   For,
 
   /// Yul line comment.
+  #[display("line comment")]
   LineComment,
-
   /// Yul multi-line comment.
+  #[display("multi-line comment")]
   MultiLineComment,
-
-  /// Yul identifier
-  ///
-  /// Spec: [Yul identifier](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulIdentifier)
+  /// Yul identifier.
+  #[display("identifier")]
   Identifier,
-
-  /// Yul literal
-  ///
-  /// Spec: [Yul literals](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulLiteral)
+  /// Yul literal.
   Lit(Lit),
-
-  /// Yul EVM built-in function
-  ///
-  /// Spec: [Yul evm built-in functions](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulEVMBuiltin)
+  /// Yul EVM built-in function.
   #[cfg(feature = "evm")]
   #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]
-  EvmBuiltin(super::EvmBuiltinFunction),
+  EvmBuiltin(EvmBuiltinFunction),
+}
+
+impl From<SynKind> for TokenKind {
+  #[inline(always)]
+  fn from(kind: SynKind) -> Self {
+    match kind {
+      SynKind::ColonAssign => Self::ColonAssign,
+      SynKind::ThinArrow => Self::ThinArrow,
+      SynKind::LBrace => Self::LBrace,
+      SynKind::RBrace => Self::RBrace,
+      SynKind::LParen => Self::LParen,
+      SynKind::RParen => Self::RParen,
+      SynKind::Dot => Self::Dot,
+      SynKind::Comma => Self::Comma,
+      SynKind::Leave => Self::Leave,
+      SynKind::Continue => Self::Continue,
+      SynKind::Break => Self::Break,
+      SynKind::Switch => Self::Switch,
+      SynKind::Case => Self::Case,
+      SynKind::Default => Self::Default,
+      SynKind::Function => Self::Function,
+      SynKind::Let => Self::Let,
+      SynKind::If => Self::If,
+      SynKind::For => Self::For,
+      SynKind::Identifier => Self::Identifier,
+      SynKind::Lit(lit) => Self::Lit(lit),
+      #[cfg(feature = "evm")]
+      SynKind::EvmBuiltin(b) => Self::EvmBuiltin(b),
+    }
+  }
+}
+
+impl From<OpenBrace> for TokenKind {
+  #[inline(always)]
+  fn from(_: OpenBrace) -> Self {
+    Self::LBrace
+  }
+}
+
+impl From<CloseBrace> for TokenKind {
+  #[inline(always)]
+  fn from(_: CloseBrace) -> Self {
+    Self::RBrace
+  }
+}
+
+impl From<OpenParen> for TokenKind {
+  #[inline(always)]
+  fn from(_: OpenParen) -> Self {
+    Self::LParen
+  }
+}
+
+impl From<CloseParen> for TokenKind {
+  #[inline(always)]
+  fn from(_: CloseParen) -> Self {
+    Self::RParen
+  }
+}
+
+impl From<Comma> for TokenKind {
+  #[inline(always)]
+  fn from(_: Comma) -> Self {
+    Self::Comma
+  }
+}
+
+impl From<Dot> for TokenKind {
+  #[inline(always)]
+  fn from(_: Dot) -> Self {
+    Self::Dot
+  }
+}
+
+impl From<ColonEqual> for TokenKind {
+  #[inline(always)]
+  fn from(_: ColonEqual) -> Self {
+    Self::ColonAssign
+  }
+}
+
+impl From<Arrow> for TokenKind {
+  #[inline(always)]
+  fn from(_: Arrow) -> Self {
+    Self::ThinArrow
+  }
 }
 
 impl<S> Token<S> {
-  /// Get the kind of this token
+  /// Returns the payload-free kind of this token.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn kind(&self) -> TokenKind {
     match self {
-      Self::FormFeed => TokenKind::FormFeed,
       Self::Space => TokenKind::Space,
       Self::Tab => TokenKind::Tab,
       Self::NewLine => TokenKind::NewLine,
       Self::CarriageReturn => TokenKind::CarriageReturn,
       Self::CarriageReturnNewLine => TokenKind::CarriageReturnNewLine,
+      Self::FormFeed => TokenKind::FormFeed,
       Self::ColonAssign => TokenKind::ColonAssign,
       Self::ThinArrow => TokenKind::ThinArrow,
       Self::LBrace => TokenKind::LBrace,
@@ -273,98 +391,131 @@ impl<S> Token<S> {
       Self::EvmBuiltin(f) => TokenKind::EvmBuiltin(f.unit()),
     }
   }
+
+  /// Returns `true` if this token is whitespace or a comment.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn is_trivia(&self) -> bool {
+    matches!(
+      self,
+      Self::Space
+        | Self::Tab
+        | Self::NewLine
+        | Self::CarriageReturn
+        | Self::CarriageReturnNewLine
+        | Self::FormFeed
+        | Self::LineComment(_)
+        | Self::MultiLineComment(_)
+    )
+  }
+}
+
+impl<'inp, S> tokora::Token<'inp> for Token<S>
+where
+  S: Slice<'inp> + Clone + core::fmt::Debug + 'inp,
+  S::Char: crate::text::CharUnit,
+{
+  type Kind = TokenKind;
+  type Error = error::Errors<S::Char>;
+
+  const SURFACES_TRIVIA: bool = true;
+  const SCAN_LOOKAHEAD: ScanLookahead = ScanLookahead::Unbounded;
+
+  #[inline(always)]
+  fn kind(&self) -> Self::Kind {
+    Token::kind(self)
+  }
+
+  #[inline(always)]
+  fn is_trivia(&self) -> bool {
+    Token::is_trivia(self)
+  }
 }
 
 impl<'a, S: 'a> PunctuatorToken<'a> for Token<S>
 where
-  Token<S>: tokit::Token<'a>,
+  Token<S>: tokora::Token<'a, Kind = TokenKind>,
 {
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn is_open_brace(&self) -> bool {
-    matches!(self, Self::LBrace)
+  #[inline(always)]
+  fn open_brace() -> Option<Self::Kind> {
+    Some(TokenKind::LBrace)
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn is_close_brace(&self) -> bool {
-    matches!(self, Self::RBrace)
+  #[inline(always)]
+  fn close_brace() -> Option<Self::Kind> {
+    Some(TokenKind::RBrace)
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn is_open_paren(&self) -> bool {
-    matches!(self, Self::LParen)
+  #[inline(always)]
+  fn open_paren() -> Option<Self::Kind> {
+    Some(TokenKind::LParen)
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn is_close_paren(&self) -> bool {
-    matches!(self, Self::RParen)
+  #[inline(always)]
+  fn close_paren() -> Option<Self::Kind> {
+    Some(TokenKind::RParen)
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn is_dot(&self) -> bool {
-    matches!(self, Self::Dot)
+  #[inline(always)]
+  fn dot() -> Option<Self::Kind> {
+    Some(TokenKind::Dot)
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn is_comma(&self) -> bool {
-    matches!(self, Self::Comma)
-  }
-}
-
-impl<'a, S: 'a> OperatorToken<'a> for Token<S>
-where
-  Token<S>: tokit::Token<'a>,
-{
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn is_colon_eq_assign(&self) -> bool {
-    matches!(self, Self::ColonAssign)
+  #[inline(always)]
+  fn comma() -> Option<Self::Kind> {
+    Some(TokenKind::Comma)
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn is_arrow(&self) -> bool {
-    matches!(self, Self::ThinArrow)
+  #[inline(always)]
+  fn colon_equal() -> Option<Self::Kind> {
+    Some(TokenKind::ColonAssign)
+  }
+
+  #[inline(always)]
+  fn arrow() -> Option<Self::Kind> {
+    Some(TokenKind::ThinArrow)
   }
 }
 
 impl<'a, S: 'a> LitToken<'a> for Token<S>
 where
-  Token<S>: tokit::Token<'a>,
+  Token<S>: tokora::Token<'a>,
 {
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn is_literal(&self) -> bool {
     matches!(self, Self::Lit(_))
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn is_decimal_literal(&self) -> bool {
     matches!(self, Self::Lit(Lit::Number(LitNumber::Decimal(_))))
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn is_hexadecimal_literal(&self) -> bool {
     matches!(self, Self::Lit(Lit::Number(LitNumber::Hexadecimal(_))))
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn is_boolean_literal(&self) -> bool {
     matches!(self, Self::Lit(Lit::Boolean(_)))
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn is_true_literal(&self) -> bool {
     matches!(self, Self::Lit(Lit::Boolean(LitBool::True(_))))
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn is_false_literal(&self) -> bool {
     matches!(self, Self::Lit(Lit::Boolean(LitBool::False(_))))
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn is_string_literal(&self) -> bool {
     matches!(self, Self::Lit(Lit::String(_)))
   }
 
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn is_inline_string_literal(&self) -> bool {
     matches!(self, Self::Lit(Lit::String(_)))
   }
@@ -372,9 +523,9 @@ where
 
 impl<'a, S: 'a> IdentifierToken<'a> for Token<S>
 where
-  Token<S>: tokit::Token<'a>,
+  Token<S>: tokora::Token<'a>,
 {
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn is_identifier(&self) -> bool {
     matches!(self, Self::Identifier(_))
   }
@@ -382,10 +533,9 @@ where
 
 impl<'a, S: 'a> KeywordToken<'a> for Token<S>
 where
-  Token<S>: tokit::Token<'a>,
-  str: Equivalent<S>,
+  Token<S>: tokora::Token<'a>,
 {
-  #[cfg_attr(not(tarpaulin), inline(always))]
+  #[inline(always)]
   fn keyword(&self) -> Option<&'static str> {
     match self {
       Self::Leave => Some("leave"),
@@ -398,76 +548,335 @@ where
       Self::Let => Some("let"),
       Self::If => Some("if"),
       Self::For => Some("for"),
-      _ => None,
-    }
-  }
-}
-
-impl<S> Equivalent<Token<S>> for str
-where
-  str: Equivalent<S>,
-{
-  #[cfg_attr(not(tarpaulin), inline(always))]
-  fn equivalent(&self, other: &Token<S>) -> bool {
-    match other {
-      Token::Leave => self.eq("leave"),
-      Token::Continue => self.eq("continue"),
-      Token::Break => self.eq("break"),
-      Token::Switch => self.eq("switch"),
-      Token::Case => self.eq("case"),
-      Token::Default => self.eq("default"),
-      Token::Function => self.eq("function"),
-      Token::Let => self.eq("let"),
-      Token::If => self.eq("if"),
-      Token::For => self.eq("for"),
-      Token::LBrace => self.eq("{"),
-      Token::RBrace => self.eq("}"),
-      Token::LParen => self.eq("("),
-      Token::RParen => self.eq(")"),
-      Token::Dot => self.eq("."),
-      Token::Comma => self.eq(","),
-      Token::ColonAssign => self.eq(":="),
-      Token::ThinArrow => self.eq("->"),
-      Token::Identifier(s) => self.equivalent(s),
       #[cfg(feature = "evm")]
-      Token::EvmBuiltin(b) => self.eq(b.as_str()),
-      _ => false,
+      Self::EvmBuiltin(f) => Some(f.as_str()),
+      _ => None,
     }
   }
 }
 
 #[cfg(feature = "evm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "evm")))]
-const _: () = {
-  impl<S> Require<super::EvmBuiltinFunction<S>> for Token<S> {
-    type Err = Self;
+impl<S> TryFrom<Token<S>> for EvmBuiltinFunction<S> {
+  type Error = Token<S>;
 
-    #[cfg_attr(not(tarpaulin), inline(always))]
-    fn matched(&self) -> bool {
-      self.is_evm_builtin()
-    }
+  #[inline(always)]
+  fn try_from(value: Token<S>) -> Result<Self, Self::Error> {
+    value.try_unwrap_evm_builtin().map_err(|e| e.input)
+  }
+}
 
-    #[cfg_attr(not(tarpaulin), inline(always))]
-    fn require(self) -> Result<super::EvmBuiltinFunction<S>, Self::Err>
-    where
-      Self: Sized,
-    {
-      self.try_unwrap_evm_builtin().map_err(|e| e.input)
+/// Core Yul lossless scanning function, reused by the combined mode-switching lexer.
+#[inline(always)]
+pub(crate) fn scan_yul_lossless<'inp, S, K, Tok, OutErr>(
+  src: &'inp S,
+  at: usize,
+  evm_version: EvmVersion,
+  out: &mut Aside<Tok, OutErr>,
+  map_kind: fn(TokenKind) -> K,
+  wrap_err: fn(error::Errors<S::Unit>) -> OutErr,
+) -> Scan<K>
+where
+  S: SourceText<'inp> + ?Sized,
+{
+  let bytes = src.octets();
+  let Some(&byte) = bytes.get(at) else {
+    return Scan::End { at };
+  };
+
+  match byte {
+    b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => {
+      let end = ident_end(bytes, at);
+      let word = &bytes[at..end];
+      if word.len() == 3
+        && word == b"hex"
+        && let Some(&quote @ (b'"' | b'\'')) = bytes.get(end)
+      {
+        return match scan_hex_string_fast(bytes, at, quote) {
+          Some(hex_end) => Scan::Token {
+            kind: map_kind(if quote == b'"' {
+              TokenKind::Lit(Lit::lit_double_quoted_hex_string(()))
+            } else {
+              TokenKind::Lit(Lit::lit_single_quoted_hex_string(()))
+            }),
+            start: at,
+            end: hex_end,
+          },
+          None => scan_hex_string_err::<S::Unit, error::Error<S::Unit>, _, _, _>(
+            src.text(),
+            bytes,
+            at,
+            quote,
+            out,
+            wrap_err,
+          ),
+        };
+      }
+      return Scan::Token {
+        kind: map_kind(super::syntactic::classify_yul_word(word, evm_version).into()),
+        start: at,
+        end,
+      };
     }
+    b' ' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::Space),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'\t' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::Tab),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'\n' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::NewLine),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'\r' => {
+      if bytes.get(at + 1) == Some(&b'\n') {
+        return Scan::Token {
+          kind: map_kind(TokenKind::CarriageReturnNewLine),
+          start: at,
+          end: at + 2,
+        };
+      }
+      return Scan::Token {
+        kind: map_kind(TokenKind::CarriageReturn),
+        start: at,
+        end: at + 1,
+      };
+    }
+    0x0C => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::FormFeed),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'{' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::LBrace),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'}' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::RBrace),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'(' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::LParen),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b')' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::RParen),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b',' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::Comma),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'.' => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::Dot),
+        start: at,
+        end: at + 1,
+      };
+    }
+    b'0'..=b'9' => {
+      return match scan_yul_number_fast(bytes, at) {
+        Some((is_hex, end)) => Scan::Token {
+          kind: map_kind(if is_hex {
+            TokenKind::Lit(Lit::lit_hexadecimal(()))
+          } else {
+            TokenKind::Lit(Lit::lit_decimal(()))
+          }),
+          start: at,
+          end,
+        },
+        None => scan_yul_number_err::<S::Unit, _, _, _>(bytes, at, out, wrap_err),
+      };
+    }
+    b':' if bytes.get(at + 1) == Some(&b'=') => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::ColonAssign),
+        start: at,
+        end: at + 2,
+      };
+    }
+    b'-' if bytes.get(at + 1) == Some(&b'>') => {
+      return Scan::Token {
+        kind: map_kind(TokenKind::ThinArrow),
+        start: at,
+        end: at + 2,
+      };
+    }
+    b'"' | b'\'' => {
+      return match scan_regular_string_fast(bytes, at, byte) {
+        Some((end, false)) => Scan::Token {
+          kind: map_kind(if byte == b'"' {
+            TokenKind::Lit(Lit::lit_double_quoted_regular_string(()))
+          } else {
+            TokenKind::Lit(Lit::lit_single_quoted_regular_string(()))
+          }),
+          start: at,
+          end,
+        },
+        Some((end, true)) => {
+          let span = SimpleSpan::new(at, end);
+          let err = if byte == b'"' {
+            error::Error::empty_double_quote(span)
+          } else {
+            error::Error::empty_single_quote(span)
+          };
+          emit_scan_error(out, err.into(), wrap_err, at, end, end)
+        }
+        None => scan_regular_string_err::<S::Unit, error::Error<S::Unit>, _, _, _>(
+          src.text(),
+          bytes,
+          at,
+          byte,
+          out,
+          wrap_err,
+        ),
+      };
+    }
+    b'/' => match bytes.get(at + 1) {
+      Some(&b'/') => {
+        return Scan::Token {
+          kind: map_kind(TokenKind::LineComment),
+          start: at,
+          end: line_comment_end(bytes, at),
+        };
+      }
+      Some(&b'*') => {
+        return match block_comment_end(bytes, at) {
+          Ok(end) => Scan::Token {
+            kind: map_kind(TokenKind::MultiLineComment),
+            start: at,
+            end,
+          },
+          Err(end) => {
+            let err = error::Error::unclosed_block_comment(SimpleSpan::new(at, end));
+            emit_scan_error(out, err.into(), wrap_err, at, end, end)
+          }
+        };
+      }
+      _ => {}
+    },
+    _ => {}
   }
 
-  impl<S> TryFrom<Token<S>> for super::EvmBuiltinFunction<S> {
-    type Error = Token<S>;
+  let ch = src.unit_at(at);
+  let end = at + ch.char_len();
+  let looked = if matches!(byte, b':' | b'-' | b'/') {
+    end.max(at + 1)
+  } else {
+    end
+  };
+  emit_scan_error(
+    out,
+    error::Error::unknown_char(ch, at).into(),
+    wrap_err,
+    at,
+    end,
+    looked,
+  )
+}
 
-    #[cfg_attr(not(tarpaulin), inline(always))]
-    fn try_from(value: Token<S>) -> Result<Self, Self::Error> {
-      value.try_unwrap_evm_builtin().map_err(|e| e.input)
-    }
+/// Builds a Yul lossless [`Token`] from its kind and source slice.
+#[inline(always)]
+pub(crate) fn make_yul_lossless_token<S>(kind: TokenKind, text: S) -> Token<S> {
+  match kind {
+    TokenKind::Space => Token::Space,
+    TokenKind::Tab => Token::Tab,
+    TokenKind::NewLine => Token::NewLine,
+    TokenKind::CarriageReturn => Token::CarriageReturn,
+    TokenKind::CarriageReturnNewLine => Token::CarriageReturnNewLine,
+    TokenKind::FormFeed => Token::FormFeed,
+    TokenKind::ColonAssign => Token::ColonAssign,
+    TokenKind::ThinArrow => Token::ThinArrow,
+    TokenKind::LBrace => Token::LBrace,
+    TokenKind::RBrace => Token::RBrace,
+    TokenKind::LParen => Token::LParen,
+    TokenKind::RParen => Token::RParen,
+    TokenKind::Dot => Token::Dot,
+    TokenKind::Comma => Token::Comma,
+    TokenKind::Leave => Token::Leave,
+    TokenKind::Continue => Token::Continue,
+    TokenKind::Break => Token::Break,
+    TokenKind::Switch => Token::Switch,
+    TokenKind::Case => Token::Case,
+    TokenKind::Default => Token::Default,
+    TokenKind::Function => Token::Function,
+    TokenKind::Let => Token::Let,
+    TokenKind::If => Token::If,
+    TokenKind::For => Token::For,
+    TokenKind::LineComment => Token::LineComment(text),
+    TokenKind::MultiLineComment => Token::MultiLineComment(text),
+    TokenKind::Identifier => Token::Identifier(text),
+    TokenKind::Lit(lit) => Token::Lit(lit.map(|()| text)),
+    #[cfg(feature = "evm")]
+    TokenKind::EvmBuiltin(builtin) => Token::EvmBuiltin(builtin.map(|()| text)),
   }
-};
+}
+
+impl<'inp, S> tk::Lexer<'inp> for Lexer<S>
+where
+  S: SourceText<'inp> + ?Sized,
+{
+  type Offset = usize;
+  type Source = S;
+  type Token = Token<S::Piece>;
+  type State = State;
+  type Scratch = ();
+  type Span = SimpleSpan;
+
+  #[inline(always)]
+  fn scan(
+    src: &'inp Self::Source,
+    at: Self::Offset,
+    state: &mut Self::State,
+    out: &mut Aside<Self::Token, tk::LexErrorOf<'inp, Self>>,
+    (): &mut Self::Scratch,
+  ) -> Scan<TokenKind> {
+    scan_yul_lossless(
+      src,
+      at,
+      state.evm_version(),
+      out,
+      core::convert::identity,
+      core::convert::identity,
+    )
+  }
+
+  #[inline(always)]
+  fn token(kind: TokenKind, text: S::Piece) -> Self::Token {
+    make_yul_lossless_token(kind, text)
+  }
+}
 
 super::syntax_kind!(
-  /// The syntax kinds for Yul
+  /// Syntax kinds for lossless Yul trees.
   enum SyntaxKind {
     @evm: [
       "stop",
@@ -550,37 +959,31 @@ super::syntax_kind!(
       "gaslimit",
       "basefee",
       "blobbasefee",
+      "slotnum",
     ]
-    /// The line comment syntax kind
+    /// Line comment syntax kind.
     LineComment,
-    /// The multi-line comment syntax kind
+    /// Multi-line comment syntax kind.
     MultiLineComment,
   }
 );
 
-#[cfg(not(feature = "rowan"))]
-impl tokit::syntax::Language for super::Yul<SyntaxKind> {
+#[cfg(not(feature = "rowan_0_17"))]
+impl tokora::syntax::Language for super::Yul<SyntaxKind> {
   type SyntaxKind = SyntaxKind;
 }
 
-impl super::super::sealed::Sealed for super::Yul<SyntaxKind> {
-  const INIT: Self = super::Yul(core::marker::PhantomData);
-  const NAME: &'static str = "yul";
-  const DECIMAL_NUMBER_PATTERN: &'static str = r"0|[1-9][0-9]*";
-  const HEX_NUMBER_PATTERN: &'static str = r"0x[0-9a-fA-F]+";
-}
-
-#[cfg(feature = "rowan")]
+#[cfg(feature = "rowan_0_17")]
 #[cfg_attr(docsrs, doc(cfg(feature = "rowan")))]
 const _: () = {
-  use rowan::{Language, SyntaxKind as RowanSyntaxKind};
+  use rowan_0_17::{Language, SyntaxKind as RowanSyntaxKind};
 
   impl Language for super::Yul<SyntaxKind> {
     type Kind = SyntaxKind;
 
     #[cfg_attr(not(tarpaulin), inline(always))]
     fn kind_from_raw(raw: RowanSyntaxKind) -> Self::Kind {
-      unsafe { core::mem::transmute::<u16, Self::Kind>(raw.0) }
+      SyntaxKind::from_raw(raw.0).expect("valid Yul lossless syntax kind")
     }
 
     #[cfg_attr(not(tarpaulin), inline(always))]

@@ -1,21 +1,18 @@
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 use derive_more::{Display, From, IsVariant, TryUnwrap, Unwrap};
-use tokit::{span::Spanned, types::Ident};
+use tokora::{span::Spanned, types::Ident};
 
-/// The keywords
+/// Shared keyword marker types.
 pub mod keywords;
 
-/// The punctuators
-pub mod punct;
+/// The `true` literal.
+pub type LitTrue<S = (), Lang = ()> = tokora::types::LitTrue<S, (), Lang>;
 
-/// The `true` literal
-pub type LitTrue<S = (), Lang = ()> = tokit::types::LitTrue<S, (), Lang>;
+/// The `false` literal.
+pub type LitFalse<S = (), Lang = ()> = tokora::types::LitFalse<S, (), Lang>;
 
-/// The `false` literal
-pub type LitFalse<S = (), Lang = ()> = tokit::types::LitFalse<S, (), Lang>;
-
-/// The boolean literal
+/// A boolean literal (`true` or `false`).
 ///
 /// Spec:
 /// - [Yul boolean literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.yulBoolean)
@@ -25,13 +22,13 @@ pub type LitFalse<S = (), Lang = ()> = tokit::types::LitFalse<S, (), Lang>;
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum LitBool<S = (), Lang: ?Sized = ()> {
-  /// The `true` literal
+  /// The `true` literal.
   True(LitTrue<S, Lang>),
-  /// The `false` literal
+  /// The `false` literal.
   False(LitFalse<S, Lang>),
 }
 
-impl core::fmt::Display for LitBool {
+impl<S, Lang: ?Sized> core::fmt::Display for LitBool<S, Lang> {
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     match self {
       Self::True(_) => "true".fmt(f),
@@ -41,57 +38,90 @@ impl core::fmt::Display for LitBool {
 }
 
 impl<S, Lang: ?Sized> LitBool<S, Lang> {
-  /// Map the inner source to another source
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn map<U>(self, f: impl FnOnce(S) -> U) -> LitBool<U, Lang> {
+    use tokora::{
+      types::recovery::{Components, FromComponents as _},
+      utils::IntoComponents as _,
+    };
     match self {
-      Self::True(s) => LitBool::True(s.map_data(f)),
-      Self::False(s) => LitBool::False(s.map_data(f)),
+      Self::True(s) => {
+        let Components {
+          span,
+          payload,
+          status,
+        } = s.into_components();
+        LitBool::True(LitTrue::from_components(Components {
+          span,
+          payload: f(payload),
+          status,
+        }))
+      }
+      Self::False(s) => {
+        let Components {
+          span,
+          payload,
+          status,
+        } = s.into_components();
+        LitBool::False(LitFalse::from_components(Components {
+          span,
+          payload: f(payload),
+          status,
+        }))
+      }
     }
   }
 
-  /// Returns the unit literal of this boolean literal
+  /// Returns a payload-free copy of this boolean literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn unit(&self) -> LitBool<(), Lang> {
     match self {
-      Self::True(_) => LitBool::True(LitTrue::unit()),
-      Self::False(_) => LitBool::False(LitFalse::unit()),
+      Self::True(_) => LitBool::True(LitTrue::new((), ())),
+      Self::False(_) => LitBool::False(LitFalse::new((), ())),
     }
   }
 
-  /// Returns the inner source of the boolean literal
+  /// Returns a reference to the inner source slice.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn source_ref(&self) -> &S {
+    match self {
+      Self::True(s) => s.data_ref(),
+      Self::False(s) => s.data_ref(),
+    }
+  }
+
+  /// Consumes the literal and returns its inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_data(self) -> S {
+    use tokora::utils::IntoComponents as _;
     match self {
-      Self::True(s) => s.into_data(),
-      Self::False(s) => s.into_data(),
+      Self::True(s) => s.into_components().payload,
+      Self::False(s) => s.into_components().payload,
     }
   }
 
-  /// Converts into ident
+  /// Converts a spanned boolean literal into an [`Ident`].
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_identifier<Span>(this: Spanned<Self, Span>) -> Ident<S, Span, Lang> {
     let span = this.span;
-    let source = match this.data {
-      LitBool::True(s) => s.into_data(),
-      LitBool::False(s) => s.into_data(),
-    };
+    let source = this.data.into_data();
     Ident::new(span, source)
   }
 }
 
-/// The kind of string literal
+/// The kind of a numeric literal.
 #[derive(Debug, Display, Copy, Clone, PartialEq, Eq, Hash, IsVariant)]
 pub enum LitNumberKind {
-  /// Decimal number literal
+  /// Decimal number literal.
   #[display("decimal")]
   Decimal,
-  /// Hexadecimal number literal
+  /// Hexadecimal number literal.
   #[display("hexadecimal")]
   Hex,
 }
 
-/// The decimal number literal for Yul or Solidity
+/// A decimal number literal for Yul or Solidity.
 ///
 /// Spec:
 /// - [Yul decimal number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulDecimalNumber)
@@ -105,12 +135,12 @@ pub struct LitDecimal<S = (), Lang: ?Sized = ()> {
 impl<Lang: ?Sized> core::fmt::Display for LitDecimal<(), Lang> {
   #[cfg_attr(not(tarpaulin), inline(always))]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "decimal number literal")
+    f.write_str("decimal number literal")
   }
 }
 
 impl<S, Lang: ?Sized> LitDecimal<S, Lang> {
-  /// Creates a new decimal literal
+  /// Creates a new decimal literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn new(lit: S) -> Self {
     Self {
@@ -119,28 +149,28 @@ impl<S, Lang: ?Sized> LitDecimal<S, Lang> {
     }
   }
 
-  /// Returns the source of the decimal literal
+  /// Returns a reference to the source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn source_ref(&self) -> &S {
     &self.lit
   }
 
-  /// Returns the source of the decimal literal
+  /// Returns a copy of the source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn source(self) -> S
+  pub const fn source(&self) -> S
   where
     S: Copy,
   {
     self.lit
   }
 
-  /// Converts into ident
+  /// Converts a spanned decimal literal into an [`Ident`].
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_identifier<Span>(this: Spanned<Self, Span>) -> Ident<S, Span, Lang> {
     Ident::new(this.span, this.data.lit)
   }
 
-  /// Map the inner source to another source
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn map<U>(self, f: impl FnOnce(S) -> U) -> LitDecimal<U, Lang> {
     LitDecimal {
@@ -149,7 +179,7 @@ impl<S, Lang: ?Sized> LitDecimal<S, Lang> {
     }
   }
 
-  /// Returns the unit literal of this decimal literal
+  /// Returns a payload-free copy of this decimal literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn unit(&self) -> LitDecimal<(), Lang> {
     LitDecimal {
@@ -158,18 +188,18 @@ impl<S, Lang: ?Sized> LitDecimal<S, Lang> {
     }
   }
 
-  /// Returns the inner source of the decimal literal
+  /// Consumes the literal and returns its inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_data(self) -> S {
     self.lit
   }
 }
 
-/// The hexadecimal number literal for Yul or Solidity
+/// A hexadecimal number literal for Yul or Solidity.
 ///
 /// Spec:
-///   - [Yul hex number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulHexNumber)
-///   - [Solidity Hex number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.HexNumber)
+/// - [Yul hex number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulHexNumber)
+/// - [Solidity hex number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.HexNumber)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct LitHexadecimal<S = (), Lang: ?Sized = ()> {
   lit: S,
@@ -179,12 +209,12 @@ pub struct LitHexadecimal<S = (), Lang: ?Sized = ()> {
 impl<Lang: ?Sized> core::fmt::Display for LitHexadecimal<(), Lang> {
   #[cfg_attr(not(tarpaulin), inline(always))]
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    write!(f, "hexadecimal number literal")
+    f.write_str("hexadecimal number literal")
   }
 }
 
 impl<S, Lang: ?Sized> LitHexadecimal<S, Lang> {
-  /// Creates a new decimal literal
+  /// Creates a new hexadecimal literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn new(lit: S) -> Self {
     Self {
@@ -193,28 +223,28 @@ impl<S, Lang: ?Sized> LitHexadecimal<S, Lang> {
     }
   }
 
-  /// Returns the source of the decimal literal
+  /// Returns a reference to the source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn source_ref(&self) -> &S {
     &self.lit
   }
 
-  /// Returns the source of the decimal literal
+  /// Returns a copy of the source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn source(self) -> S
+  pub const fn source(&self) -> S
   where
     S: Copy,
   {
     self.lit
   }
 
-  /// Converts into ident
+  /// Converts a spanned hexadecimal literal into an [`Ident`].
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_identifier<Span>(this: Spanned<Self, Span>) -> Ident<S, Span, Lang> {
     Ident::new(this.span, this.data.lit)
   }
 
-  /// Map the inner source to another source
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn map<U>(self, f: impl FnOnce(S) -> U) -> LitHexadecimal<U, Lang> {
     LitHexadecimal {
@@ -223,7 +253,7 @@ impl<S, Lang: ?Sized> LitHexadecimal<S, Lang> {
     }
   }
 
-  /// Returns the unit literal of this hexadecimal literal
+  /// Returns a payload-free copy of this hexadecimal literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn unit(&self) -> LitHexadecimal<(), Lang> {
     LitHexadecimal {
@@ -232,34 +262,31 @@ impl<S, Lang: ?Sized> LitHexadecimal<S, Lang> {
     }
   }
 
-  /// Returns the inner source of the hexadecimal literal
+  /// Consumes the literal and returns its inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_data(self) -> S {
     self.lit
   }
 }
 
-/// The number literal
+/// A numeric literal (decimal or hexadecimal).
 ///
 /// Spec:
-/// - Yul number literal
-///   - [Hex number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulHexNumber)
-///   - [Decimal number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulDecimalNumber)
+/// - [Yul hex number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulHexNumber)
+/// - [Yul decimal number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.YulDecimalNumber)
 /// - [Solidity number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityParser.numberLiteral)
-///   - [Hex number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.HexNumber)
-///   - [Decimal number literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.DecimalNumber)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, From, IsVariant, Unwrap, TryUnwrap)]
 #[non_exhaustive]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 pub enum LitNumber<S = (), Lang: ?Sized = ()> {
-  /// Decimal number literal
+  /// Decimal number literal.
   Decimal(LitDecimal<S, Lang>),
-  /// Hexadecimal number literal
+  /// Hexadecimal number literal.
   Hexadecimal(LitHexadecimal<S, Lang>),
 }
 
-impl core::fmt::Display for LitNumber<()> {
+impl<Lang: ?Sized> core::fmt::Display for LitNumber<(), Lang> {
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     match self {
       Self::Decimal(d) => core::fmt::Display::fmt(d, f),
@@ -283,7 +310,7 @@ impl<S, Lang: ?Sized> From<&LitNumber<S, Lang>> for LitNumberKind {
 }
 
 impl<S, Lang: ?Sized> LitNumber<S, Lang> {
-  /// Returns the kind of the number literal
+  /// Returns the kind of the number literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn kind(&self) -> LitNumberKind {
     match self {
@@ -292,18 +319,23 @@ impl<S, Lang: ?Sized> LitNumber<S, Lang> {
     }
   }
 
-  /// Converts into ident
+  /// Returns a reference to the inner source slice.
+  #[cfg_attr(not(tarpaulin), inline(always))]
+  pub const fn source_ref(&self) -> &S {
+    match self {
+      Self::Decimal(d) => d.source_ref(),
+      Self::Hexadecimal(h) => h.source_ref(),
+    }
+  }
+
+  /// Converts a spanned numeric literal into an [`Ident`].
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_identifier<Span>(this: Spanned<Self, Span>) -> Ident<S, Span, Lang> {
     let (span, data) = (this.span, this.data);
-    let source = match data {
-      LitNumber::Decimal(lit) => lit.lit,
-      LitNumber::Hexadecimal(lit) => lit.lit,
-    };
-    Ident::new(span, source)
+    Ident::new(span, data.into_data())
   }
 
-  /// Map the inner source to another source
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn map<U>(self, f: impl FnOnce(S) -> U) -> LitNumber<U, Lang> {
     match self {
@@ -312,7 +344,7 @@ impl<S, Lang: ?Sized> LitNumber<S, Lang> {
     }
   }
 
-  /// Returns the unit literal of this number literal
+  /// Returns a payload-free copy of this numeric literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn unit(&self) -> LitNumber<(), Lang> {
     match self {
@@ -321,7 +353,7 @@ impl<S, Lang: ?Sized> LitNumber<S, Lang> {
     }
   }
 
-  /// Returns the inner source of the number literal
+  /// Consumes the literal and returns its inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_data(self) -> S {
     match self {
@@ -331,18 +363,18 @@ impl<S, Lang: ?Sized> LitNumber<S, Lang> {
   }
 }
 
-/// The string literal delimiter kind
+/// The quote delimiter kind of a string literal.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, IsVariant, Display)]
 pub enum LitStrDelimiterKind {
-  /// `'` single quote
+  /// Single quote `'`.
   #[display("'")]
   Single,
-  /// `"` double quote
+  /// Double quote `"`.
   #[display("\"")]
   Double,
 }
 
-/// The hex string literal
+/// A hex string literal (`hex"..."` or `hex'...'`).
 ///
 /// Spec: [hex string](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.HexString)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -362,52 +394,54 @@ impl<S, Lang: ?Sized> LitHexStr<S, Lang> {
     }
   }
 
+  /// Creates a single-quoted hex string literal (`hex'...'`).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub(super) const fn single(lit: S) -> Self {
+  pub const fn single(lit: S) -> Self {
     Self::new(LitStrDelimiterKind::Single, lit)
   }
 
+  /// Creates a double-quoted hex string literal (`hex"..."`).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub(super) const fn double(lit: S) -> Self {
+  pub const fn double(lit: S) -> Self {
     Self::new(LitStrDelimiterKind::Double, lit)
   }
 
-  /// Get the delimiter kind of the hex string literal
+  /// Returns the quote delimiter kind.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn delimiter_kind(&self) -> LitStrDelimiterKind {
     self.delimiter
   }
 
-  /// Returns the source of the hex string literal, source will be `hex"..."` or `hex'...'`, delimiters included
+  /// Returns a reference to the source slice (delimiters included).
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn source_ref(&self) -> &S {
     &self.lit
   }
 
-  /// Returns the source of the hex string literal, source will be `hex"..."` or `hex'...'`, delimiters included
+  /// Returns a copy of the source slice (delimiters included).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn source(self) -> S
+  pub const fn source(&self) -> S
   where
     S: Copy,
   {
     self.lit
   }
 
-  /// Returns the unit literal of this hex string literal
+  /// Returns a payload-free copy of this hex string literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn unit(&self) -> LitHexStr<()> {
+  pub const fn unit(&self) -> LitHexStr<(), Lang> {
     LitHexStr::new(self.delimiter, ())
   }
 
-  /// Returns the inner source of the hex string literal
+  /// Consumes the literal and returns its inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_data(self) -> S {
     self.lit
   }
 
-  /// Maps the inner source to another source
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub fn map<F, U>(self, f: F) -> LitHexStr<U>
+  pub fn map<F, U>(self, f: F) -> LitHexStr<U, Lang>
   where
     F: FnOnce(S) -> U,
   {
@@ -415,7 +449,7 @@ impl<S, Lang: ?Sized> LitHexStr<S, Lang> {
   }
 }
 
-/// The non-empty string literal
+/// A non-empty regular string literal (`"..."` or `'...'`).
 ///
 /// Spec:
 /// - [Solidity non-empty string literal](https://docs.soliditylang.org/en/latest/grammar.html#syntax-rule-SolidityLexer.NonEmptyStringLiteral)
@@ -437,52 +471,54 @@ impl<S, Lang: ?Sized> LitRegularStr<S, Lang> {
     }
   }
 
+  /// Creates a single-quoted regular string literal (`'...'`).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub(super) const fn single(lit: S) -> Self {
+  pub const fn single(lit: S) -> Self {
     Self::new(LitStrDelimiterKind::Single, lit)
   }
 
+  /// Creates a double-quoted regular string literal (`"..."`).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub(super) const fn double(lit: S) -> Self {
+  pub const fn double(lit: S) -> Self {
     Self::new(LitStrDelimiterKind::Double, lit)
   }
 
-  /// Get the delimiter kind of the non-empty string literal
+  /// Returns the quote delimiter kind.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn delimiter_kind(&self) -> LitStrDelimiterKind {
     self.delimiter
   }
 
-  /// Returns the source of the non-empty string literal, source will be `"..."` or `'...'`, delimiters included
+  /// Returns a reference to the source slice (delimiters included).
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub const fn source_ref(&self) -> &S {
     &self.lit
   }
 
-  /// Returns the source of the non-empty string literal, source will be `"..."` or `'...'`, delimiters included
+  /// Returns a copy of the source slice (delimiters included).
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn source(self) -> S
+  pub const fn source(&self) -> S
   where
     S: Copy,
   {
     self.lit
   }
 
-  /// Returns the inner source of the string literal
+  /// Consumes the literal and returns its inner source slice.
   #[cfg_attr(not(tarpaulin), inline(always))]
   pub fn into_data(self) -> S {
     self.lit
   }
 
-  /// Returns the unit literal of this string literal
+  /// Returns a payload-free copy of this string literal.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub const fn unit(&self) -> LitRegularStr<()> {
+  pub const fn unit(&self) -> LitRegularStr<(), Lang> {
     LitRegularStr::new(self.delimiter, ())
   }
 
-  /// Maps the inner source to another source
+  /// Maps the inner source slice to another value.
   #[cfg_attr(not(tarpaulin), inline(always))]
-  pub fn map<F, U>(self, f: F) -> LitRegularStr<U>
+  pub fn map<F, U>(self, f: F) -> LitRegularStr<U, Lang>
   where
     F: FnOnce(S) -> U,
   {
