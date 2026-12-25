@@ -3,7 +3,6 @@ name = "parsol"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/parsol"
 description = "Solidity parser built on lexsol and tokora"
 license.workspace = true

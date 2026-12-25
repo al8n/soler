@@ -11,15 +11,12 @@ members = [
 version = "0.0.0"
 edition = "2024"
 repository = "https://github.com/al8n/soler"
-homepage = "https://github.com/al8n/soler"
-documentation = "https://docs.rs/soler"
-description = "Solidity and Yul lexer and parser"
 license = "MIT OR Apache-2.0"
 rust-version = "1.100"
 
 [workspace.dependencies]
 paste = "1"
-tokora = { git = "https://github.com/al8n/tokora", rev = "972ca98d0f1841f5eacec681699dc077ce660291", default-features = false }
+tokora = { git = "https://github.com/al8n/tokora", rev = "60a46b5739990e7d8057bb8ca5a972f91feb4c50", default-features = false }
 thiserror = { version = "2", default-features = false }
 derive_more = { version = "2", default-features = false, features = [
   "as_ref",
@@ -34,14 +31,13 @@ derive_more = { version = "2", default-features = false, features = [
 
 bytes_1 = { package = "bytes", version = "1", default-features = false }
 hipstr_0_8 = { package = "hipstr", version = "0.8", default-features = false }
+packvec_0_2 = { package = "packvec", version = "0.2", default-features = false }
 rowan_0_17 = { package = "rowan", version = "0.17", default-features = false }
 
 lexsol = { path = "lexsol", default-features = false }
-paryul = { path = "paryul", default-features = false }
-parsol = { path = "parsol", default-features = false }
 
 [workspace.lints.rust]
-rust_2018_idioms = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
 single_use_lifetimes = "warn"
 unused_extern_crates = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = [

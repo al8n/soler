@@ -5,18 +5,18 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/lexsol"
 description = "Zero-copy Solidity and Yul lexers"
 
 [features]
 default = ["std", "evm", "yul", "solidity"]
-alloc = ["tokora/alloc"]
+alloc = ["tokora/alloc", "packvec_0_2?/alloc"]
 std = [
   "tokora/std",
   "thiserror/std",
   "bytes_1?/std",
   "hipstr_0_8?/std",
+  "packvec_0_2?/std",
 ]
 
 yul = []
@@ -27,6 +27,8 @@ bytes = ["bytes_1"]
 bytes_1 = ["dep:bytes_1", "tokora/bytes_1"]
 hipstr = ["hipstr_0_8"]
 hipstr_0_8 = ["dep:hipstr_0_8", "tokora/hipstr_0_8"]
+packvec = ["packvec_0_2"]
+packvec_0_2 = ["dep:packvec_0_2", "tokora/packvec_0_2"]
 rowan = ["rowan_0_17"]
 rowan_0_17 = ["dep:rowan_0_17", "tokora/rowan_0_17"]
 
@@ -38,6 +40,7 @@ derive_more.workspace = true
 
 bytes_1 = { workspace = true, optional = true }
 hipstr_0_8 = { workspace = true, optional = true }
+packvec_0_2 = { workspace = true, optional = true }
 rowan_0_17 = { workspace = true, optional = true }
 
 [dev-dependencies]

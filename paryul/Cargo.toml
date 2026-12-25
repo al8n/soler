@@ -3,7 +3,6 @@ name = "paryul"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/paryul"
 description = "Yul parser built on lexsol and tokora"
 license.workspace = true
@@ -11,13 +10,14 @@ rust-version.workspace = true
 
 [features]
 default = ["std", "evm"]
-alloc = ["lexsol/alloc", "tokora/alloc"]
+alloc = ["lexsol/alloc", "tokora/alloc", "packvec_0_2?/alloc"]
 std = [
   "lexsol/std",
   "tokora/std",
   "thiserror/std",
   "bytes_1?/std",
   "hipstr_0_8?/std",
+  "packvec_0_2?/std",
 ]
 
 evm = ["lexsol/evm"]
@@ -27,6 +27,8 @@ bytes = ["bytes_1"]
 bytes_1 = ["dep:bytes_1", "lexsol/bytes_1", "tokora/bytes_1"]
 hipstr = ["hipstr_0_8"]
 hipstr_0_8 = ["dep:hipstr_0_8", "lexsol/hipstr_0_8", "tokora/hipstr_0_8"]
+packvec = ["packvec_0_2"]
+packvec_0_2 = ["dep:packvec_0_2", "lexsol/packvec_0_2", "tokora/packvec_0_2"]
 
 [dependencies]
 derive_more.workspace = true
@@ -36,6 +38,7 @@ tokora.workspace = true
 
 bytes_1 = { workspace = true, optional = true }
 hipstr_0_8 = { workspace = true, optional = true }
+packvec_0_2 = { workspace = true, optional = true }
 
 [lints]
 workspace = true
