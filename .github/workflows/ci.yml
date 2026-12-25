@@ -150,6 +150,28 @@ jobs:
           cargo test -p lexsol --no-default-features --features std,yul
           cargo test -p lexsol --no-default-features --features std,solidity
 
+  solc-corpus:
+    name: solc-corpus (v0.8.39)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Cache cargo build and registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-solc-corpus-${{ env.MSRV }}-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-solc-corpus-${{ env.MSRV }}-
+      - name: Install Rust ${{ env.MSRV }}
+        run: rustup toolchain install ${{ env.MSRV }} --profile minimal --no-self-update && rustup default ${{ env.MSRV }}
+      - name: Run parsol against solc v0.8.39 syntaxTests
+        env:
+          RUSTFLAGS: -D warnings
+        run: bash ci/solc_corpus.sh
+
   miri-sb:
     name: miri-sb (x86_64-unknown-linux-gnu)
     runs-on: ubuntu-latest
