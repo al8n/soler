@@ -22,3 +22,24 @@ pub use paryul;
 
 /// Solidity AST types parameterized by slice `S`, span `Span`, and allocator `A`.
 pub mod ast;
+
+/// Dialect trait and token adapter for Solidity with embedded inline Yul `assembly`.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub mod context;
+
+/// Parser error and diagnostic types for Solidity and embedded inline Yul.
+pub mod error;
+
+/// Solidity grammar productions.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub mod parser;
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use context::{SolContext, SolError, SolFatalContext, SolToken, SolVerboseContext};
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use parser::{
+  elementary_type_name, expression, function_type_name, identifier, identifier_path, literal,
+  mapping_type_name, parameter_list, try_literal, type_name,
+};
