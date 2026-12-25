@@ -5,10 +5,12 @@
 //!   the tree's allocator `A`, so unwinding a partial AST on `Halt::Memory` cannot fail or touch
 //!   the global heap.
 //! - **`PartialEq`, `Debug`, and `Display`** use an explicit stack backed by a 32-slot inline array
-//!   before spilling to `Vec`, avoiding unbounded native recursion at arbitrary nesting depth.
+//!   that spills into `&A` (borrowing the tree's own allocator, never the global heap), avoiding
+//!   unbounded native recursion at arbitrary nesting depth. On spill OOM, `Debug` and `Display`
+//!   return `Err(fmt::Error)` and `PartialEq` panics.
 
 use core::{
-  alloc::Allocator,
+  alloc::{AllocError, Allocator},
   fmt,
   hash::{Hash, Hasher},
 };
@@ -21,37 +23,87 @@ use super::nodes::{
   SingleVariableDeclaration, Statement, SwitchCase, SwitchStatement, VariableDeclaration,
 };
 
-// ── Inline-first explicit stack (zero heap allocation up to depth 32, zero `unsafe`) ────────────
+// ── Inline-first explicit stack (zero alloc up to depth 32; spills into `&A`, zero `unsafe`) ────
 
-struct SmallStack<T, const N: usize = 32> {
+struct SmallStack<'a, T, A: Allocator, const N: usize = 32> {
   inline: [Option<T>; N],
   len: usize,
-  spill: Vec<T>,
+  alloc: Option<&'a A>,
+  spill: Option<Vec<T, &'a A>>,
 }
 
-impl<T, const N: usize> SmallStack<T, N> {
+impl<'a, T, A: Allocator, const N: usize> SmallStack<'a, T, A, N> {
   #[inline]
   fn new() -> Self {
     Self {
       inline: [const { None }; N],
       len: 0,
-      spill: Vec::new(),
+      alloc: None,
+      spill: None,
     }
   }
 
   #[inline]
-  fn push(&mut self, item: T) {
-    if self.spill.is_empty() && self.len < N {
+  fn with_alloc(alloc: Option<&'a A>) -> Self {
+    Self {
+      inline: [const { None }; N],
+      len: 0,
+      alloc,
+      spill: None,
+    }
+  }
+
+  #[inline]
+  fn set_alloc(&mut self, alloc: &'a A) {
+    if self.alloc.is_none() {
+      self.alloc = Some(alloc);
+    }
+  }
+
+  #[inline]
+  fn try_push(&mut self, item: T) -> Result<(), AllocError> {
+    if self.spill.as_ref().is_none_or(Vec::is_empty) && self.len < N {
       self.inline[self.len] = Some(item);
       self.len += 1;
-    } else {
-      self.spill.push(item);
+      return Ok(());
+    }
+    self.push_spill(item)
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn push_spill(&mut self, item: T) -> Result<(), AllocError> {
+    let vec = match &mut self.spill {
+      Some(vec) => vec,
+      None => {
+        let alloc = self.alloc.ok_or(AllocError)?;
+        self.spill.insert(Vec::new_in(alloc))
+      }
+    };
+    if vec.len() == vec.capacity() {
+      vec.try_reserve(1).map_err(|_| AllocError)?;
+    }
+    vec.push(item);
+    Ok(())
+  }
+
+  #[inline]
+  fn push_fmt(&mut self, item: T) -> fmt::Result {
+    self.try_push(item).map_err(|_| fmt::Error)
+  }
+
+  #[inline]
+  fn push_or_panic(&mut self, item: T) {
+    if self.try_push(item).is_err() {
+      panic!("allocator refused memory while comparing deeply nested Yul AST");
     }
   }
 
   #[inline]
   fn pop(&mut self) -> Option<T> {
-    if let Some(item) = self.spill.pop() {
+    if let Some(vec) = &mut self.spill
+      && let Some(item) = vec.pop()
+    {
       return Some(item);
     }
     if self.len > 0 {
@@ -268,14 +320,14 @@ impl<S: fmt::Debug, Span: fmt::Debug, A: Allocator> fmt::Debug
   }
 }
 
-// ── Iterative `PartialEq` / `Eq` (cross-allocator) ──────────────────────────────────────────────
+// ── Iterative `PartialEq` / `Eq` (cross-allocator; spills into `&A`, panics on OOM) ────────────
 
 fn eq_exprs<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
   a: &Expression<S, Span, A>,
   b: &Expression<S, Span, B>,
 ) -> bool {
-  let mut stack = SmallStack::<(&[Expression<S, Span, A>], &[Expression<S, Span, B>])>::new();
-  stack.push((core::slice::from_ref(a), core::slice::from_ref(b)));
+  let mut stack = SmallStack::<(&[Expression<S, Span, A>], &[Expression<S, Span, B>]), A>::new();
+  stack.push_or_panic((core::slice::from_ref(a), core::slice::from_ref(b)));
   while let Some((xs, ys)) = stack.pop() {
     if xs.len() != ys.len() {
       return false;
@@ -297,7 +349,8 @@ fn eq_exprs<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
             return false;
           }
           if !c1.arguments.is_empty() {
-            stack.push((&c1.arguments, &c2.arguments));
+            stack.set_alloc(c1.arguments.allocator());
+            stack.push_or_panic((&c1.arguments, &c2.arguments));
           }
         }
         _ => return false,
@@ -314,9 +367,12 @@ fn eq_calls<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
   if a.span != b.span || a.name != b.name || a.arguments.len() != b.arguments.len() {
     return false;
   }
-  let mut stack = SmallStack::<(&[Expression<S, Span, A>], &[Expression<S, Span, B>])>::new();
+  let mut stack =
+    SmallStack::<(&[Expression<S, Span, A>], &[Expression<S, Span, B>]), A>::with_alloc(Some(
+      a.arguments.allocator(),
+    ));
   if !a.arguments.is_empty() {
-    stack.push((&a.arguments, &b.arguments));
+    stack.push_or_panic((&a.arguments, &b.arguments));
   }
   while let Some((xs, ys)) = stack.pop() {
     if xs.len() != ys.len() {
@@ -339,7 +395,8 @@ fn eq_calls<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
             return false;
           }
           if !c1.arguments.is_empty() {
-            stack.push((&c1.arguments, &c2.arguments));
+            stack.set_alloc(c1.arguments.allocator());
+            stack.push_or_panic((&c1.arguments, &c2.arguments));
           }
         }
         _ => return false,
@@ -378,16 +435,18 @@ fn eq_blocks<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
   if a.span != b.span || a.statements.len() != b.statements.len() {
     return false;
   }
-  eq_stmt_slices(&a.statements, &b.statements)
+  eq_stmt_slices(&a.statements, &b.statements, Some(a.statements.allocator()))
 }
 
-fn eq_stmt_slices<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
-  first_a: &[Statement<S, Span, A>],
+fn eq_stmt_slices<'a, S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
+  first_a: &'a [Statement<S, Span, A>],
   first_b: &[Statement<S, Span, B>],
+  alloc: Option<&'a A>,
 ) -> bool {
-  let mut stack = SmallStack::<(&[Statement<S, Span, A>], &[Statement<S, Span, B>])>::new();
+  let mut stack =
+    SmallStack::<(&'a [Statement<S, Span, A>], &[Statement<S, Span, B>]), A>::with_alloc(alloc);
   if !first_a.is_empty() || !first_b.is_empty() {
-    stack.push((first_a, first_b));
+    stack.push_or_panic((first_a, first_b));
   }
   while let Some((xs, ys)) = stack.pop() {
     if xs.len() != ys.len() {
@@ -415,7 +474,8 @@ fn eq_stmt_slices<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
             return false;
           }
           if !b1.statements.is_empty() {
-            stack.push((&b1.statements, &b2.statements));
+            stack.set_alloc(b1.statements.allocator());
+            stack.push_or_panic((&b1.statements, &b2.statements));
           }
         }
         (Statement::VariableDeclaration(v1), Statement::VariableDeclaration(v2)) => {
@@ -442,7 +502,8 @@ fn eq_stmt_slices<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
             return false;
           }
           if !i1.block.statements.is_empty() {
-            stack.push((&i1.block.statements, &i2.block.statements));
+            stack.set_alloc(i1.block.statements.allocator());
+            stack.push_or_panic((&i1.block.statements, &i2.block.statements));
           }
         }
         (Statement::For(f1), Statement::For(f2)) => {
@@ -457,14 +518,15 @@ fn eq_stmt_slices<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
           {
             return false;
           }
+          stack.set_alloc(f1.block.statements.allocator());
           if !f1.block.statements.is_empty() {
-            stack.push((&f1.block.statements, &f2.block.statements));
+            stack.push_or_panic((&f1.block.statements, &f2.block.statements));
           }
           if !f1.post.statements.is_empty() {
-            stack.push((&f1.post.statements, &f2.post.statements));
+            stack.push_or_panic((&f1.post.statements, &f2.post.statements));
           }
           if !f1.init.statements.is_empty() {
-            stack.push((&f1.init.statements, &f2.init.statements));
+            stack.push_or_panic((&f1.init.statements, &f2.init.statements));
           }
         }
         (Statement::Switch(s1), Statement::Switch(s2)) => {
@@ -474,6 +536,7 @@ fn eq_stmt_slices<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
           {
             return false;
           }
+          stack.set_alloc(s1.cases.allocator());
           match (&s1.default, &s2.default) {
             (None, None) => {}
             (Some(d1), Some(d2)) => {
@@ -484,7 +547,7 @@ fn eq_stmt_slices<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
                 return false;
               }
               if !d1.block.statements.is_empty() {
-                stack.push((&d1.block.statements, &d2.block.statements));
+                stack.push_or_panic((&d1.block.statements, &d2.block.statements));
               }
             }
             _ => return false,
@@ -498,7 +561,7 @@ fn eq_stmt_slices<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
               return false;
             }
             if !c1.block.statements.is_empty() {
-              stack.push((&c1.block.statements, &c2.block.statements));
+              stack.push_or_panic((&c1.block.statements, &c2.block.statements));
             }
           }
         }
@@ -517,7 +580,8 @@ fn eq_stmt_slices<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
             return false;
           }
           if !f1.block.statements.is_empty() {
-            stack.push((&f1.block.statements, &f2.block.statements));
+            stack.set_alloc(f1.block.statements.allocator());
+            stack.push_or_panic((&f1.block.statements, &f2.block.statements));
           }
         }
         _ => return false,
@@ -530,6 +594,13 @@ fn eq_stmt_slices<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
 impl<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator> PartialEq<FunctionCall<S, Span, B>>
   for FunctionCall<S, Span, A>
 {
+  /// Compares two function calls iteratively across allocators.
+  ///
+  /// Uses a 32-slot inline stack and spills into `&A` (never the global heap).
+  ///
+  /// # Panics
+  ///
+  /// Panics if `A` refuses memory when spilling at nesting depth above 32.
   fn eq(&self, other: &FunctionCall<S, Span, B>) -> bool {
     eq_calls(self, other)
   }
@@ -539,6 +610,13 @@ impl<S: Eq, Span: Eq, A: Allocator> Eq for FunctionCall<S, Span, A> {}
 impl<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator> PartialEq<Expression<S, Span, B>>
   for Expression<S, Span, A>
 {
+  /// Compares two expressions iteratively across allocators.
+  ///
+  /// Uses a 32-slot inline stack and spills into `&A` (never the global heap).
+  ///
+  /// # Panics
+  ///
+  /// Panics if `A` refuses memory when spilling at nesting depth above 32.
   fn eq(&self, other: &Expression<S, Span, B>) -> bool {
     eq_exprs(self, other)
   }
@@ -619,6 +697,13 @@ impl<S: Eq, Span: Eq, A: Allocator> Eq for Assignment<S, Span, A> {}
 impl<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator> PartialEq<Block<S, Span, B>>
   for Block<S, Span, A>
 {
+  /// Compares two blocks iteratively across allocators.
+  ///
+  /// Uses a 32-slot inline stack and spills into `&A` (never the global heap).
+  ///
+  /// # Panics
+  ///
+  /// Panics if `A` refuses memory when spilling at nesting depth above 32.
   fn eq(&self, other: &Block<S, Span, B>) -> bool {
     eq_blocks(self, other)
   }
@@ -721,8 +806,19 @@ impl<S: Eq, Span: Eq, A: Allocator> Eq for FunctionDefinition<S, Span, A> {}
 impl<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator> PartialEq<Statement<S, Span, B>>
   for Statement<S, Span, A>
 {
+  /// Compares two statements iteratively across allocators.
+  ///
+  /// Uses a 32-slot inline stack and spills into `&A` (never the global heap).
+  ///
+  /// # Panics
+  ///
+  /// Panics if `A` refuses memory when spilling at nesting depth above 32.
   fn eq(&self, other: &Statement<S, Span, B>) -> bool {
-    eq_stmt_slices(core::slice::from_ref(self), core::slice::from_ref(other))
+    eq_stmt_slices(
+      core::slice::from_ref(self),
+      core::slice::from_ref(other),
+      None,
+    )
   }
 }
 impl<S: Eq, Span: Eq, A: Allocator> Eq for Statement<S, Span, A> {}
@@ -794,8 +890,8 @@ fn fmt_expr_iter<S: fmt::Display, Span, A: Allocator>(
   expr: &Expression<S, Span, A>,
   f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
-  let mut stack = SmallStack::<ExprDisplay<'_, S, Span, A>>::new();
-  stack.push(ExprDisplay::Expr(expr));
+  let mut stack = SmallStack::<ExprDisplay<'_, S, Span, A>, A>::new();
+  stack.push_fmt(ExprDisplay::Expr(expr))?;
   while let Some(step) = stack.pop() {
     match step {
       ExprDisplay::Text(s) => f.write_str(s)?,
@@ -805,11 +901,12 @@ fn fmt_expr_iter<S: fmt::Display, Span, A: Allocator>(
         Expression::FunctionCall(c) => {
           fmt::Display::fmt(&c.name, f)?;
           f.write_str("(")?;
-          stack.push(ExprDisplay::Text(")"));
+          stack.set_alloc(c.arguments.allocator());
+          stack.push_fmt(ExprDisplay::Text(")"))?;
           for (i, arg) in c.arguments.iter().enumerate().rev() {
-            stack.push(ExprDisplay::Expr(arg));
+            stack.push_fmt(ExprDisplay::Expr(arg))?;
             if i > 0 {
-              stack.push(ExprDisplay::Text(", "));
+              stack.push_fmt(ExprDisplay::Text(", "))?;
             }
           }
         }
@@ -847,8 +944,8 @@ fn fmt_block_iter<S: fmt::Display, Span, A: Allocator>(
   root: StmtDisplay<'_, S, Span, A>,
   f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
-  let mut stack = SmallStack::<StmtDisplay<'_, S, Span, A>>::new();
-  stack.push(root);
+  let mut stack = SmallStack::<StmtDisplay<'_, S, Span, A>, A>::new();
+  stack.push_fmt(root)?;
   while let Some(step) = stack.pop() {
     match step {
       StmtDisplay::Text(s) => f.write_str(s)?,
@@ -858,11 +955,12 @@ fn fmt_block_iter<S: fmt::Display, Span, A: Allocator>(
           f.write_str("{}")?;
         } else {
           f.write_str("{ ")?;
-          stack.push(StmtDisplay::Text(" }"));
+          stack.set_alloc(b.statements.allocator());
+          stack.push_fmt(StmtDisplay::Text(" }"))?;
           for (i, st) in b.statements.iter().enumerate().rev() {
-            stack.push(StmtDisplay::Stmt(st));
+            stack.push_fmt(StmtDisplay::Stmt(st))?;
             if i > 0 {
-              stack.push(StmtDisplay::Text(" "));
+              stack.push_fmt(StmtDisplay::Text(" "))?;
             }
           }
         }
@@ -871,47 +969,55 @@ fn fmt_block_iter<S: fmt::Display, Span, A: Allocator>(
         f.write_str("case ")?;
         fmt_lit(c.literal.data(), f)?;
         f.write_str(" ")?;
-        stack.push(StmtDisplay::Block(&c.block));
+        stack.set_alloc(c.block.statements.allocator());
+        stack.push_fmt(StmtDisplay::Block(&c.block))?;
       }
       StmtDisplay::Default(d) => {
         f.write_str("default ")?;
-        stack.push(StmtDisplay::Block(&d.block));
+        stack.set_alloc(d.block.statements.allocator());
+        stack.push_fmt(StmtDisplay::Block(&d.block))?;
       }
       StmtDisplay::Stmt(st) => match st {
         Statement::Leave(_) => f.write_str("leave")?,
         Statement::Break(_) => f.write_str("break")?,
         Statement::Continue(_) => f.write_str("continue")?,
-        Statement::Block(b) => stack.push(StmtDisplay::Block(b)),
+        Statement::Block(b) => {
+          stack.set_alloc(b.statements.allocator());
+          stack.push_fmt(StmtDisplay::Block(b))?;
+        }
         Statement::VariableDeclaration(v) => fmt::Display::fmt(v, f)?,
         Statement::Assignment(a) => fmt::Display::fmt(a, f)?,
         Statement::FunctionCall(c) => fmt_call_iter(c, f)?,
         Statement::If(s) => {
           f.write_str("if ")?;
-          stack.push(StmtDisplay::Block(&s.block));
-          stack.push(StmtDisplay::Text(" "));
-          stack.push(StmtDisplay::Expr(&s.condition));
+          stack.set_alloc(s.block.statements.allocator());
+          stack.push_fmt(StmtDisplay::Block(&s.block))?;
+          stack.push_fmt(StmtDisplay::Text(" "))?;
+          stack.push_fmt(StmtDisplay::Expr(&s.condition))?;
         }
         Statement::For(s) => {
           f.write_str("for ")?;
-          stack.push(StmtDisplay::Block(&s.block));
-          stack.push(StmtDisplay::Text(" "));
-          stack.push(StmtDisplay::Block(&s.post));
-          stack.push(StmtDisplay::Text(" "));
-          stack.push(StmtDisplay::Expr(&s.condition));
-          stack.push(StmtDisplay::Text(" "));
-          stack.push(StmtDisplay::Block(&s.init));
+          stack.set_alloc(s.block.statements.allocator());
+          stack.push_fmt(StmtDisplay::Block(&s.block))?;
+          stack.push_fmt(StmtDisplay::Text(" "))?;
+          stack.push_fmt(StmtDisplay::Block(&s.post))?;
+          stack.push_fmt(StmtDisplay::Text(" "))?;
+          stack.push_fmt(StmtDisplay::Expr(&s.condition))?;
+          stack.push_fmt(StmtDisplay::Text(" "))?;
+          stack.push_fmt(StmtDisplay::Block(&s.init))?;
         }
         Statement::Switch(s) => {
           f.write_str("switch ")?;
+          stack.set_alloc(s.cases.allocator());
           if let Some(d) = &s.default {
-            stack.push(StmtDisplay::Default(d));
-            stack.push(StmtDisplay::Text(" "));
+            stack.push_fmt(StmtDisplay::Default(d))?;
+            stack.push_fmt(StmtDisplay::Text(" "))?;
           }
           for c in s.cases.iter().rev() {
-            stack.push(StmtDisplay::Case(c));
-            stack.push(StmtDisplay::Text(" "));
+            stack.push_fmt(StmtDisplay::Case(c))?;
+            stack.push_fmt(StmtDisplay::Text(" "))?;
           }
-          stack.push(StmtDisplay::Expr(&s.expression));
+          stack.push_fmt(StmtDisplay::Expr(&s.expression))?;
         }
         Statement::FunctionDefinition(s) => {
           write!(f, "function {}{}", s.name, s.arguments)?;
@@ -919,7 +1025,8 @@ fn fmt_block_iter<S: fmt::Display, Span, A: Allocator>(
             write!(f, " {ret}")?;
           }
           f.write_str(" ")?;
-          stack.push(StmtDisplay::Block(&s.block));
+          stack.set_alloc(s.block.statements.allocator());
+          stack.push_fmt(StmtDisplay::Block(&s.block))?;
         }
       },
     }
@@ -1112,8 +1219,8 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
   root: DebugStep<'_, S, Span, A>,
   f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
-  let mut stack = SmallStack::<DebugStep<'_, S, Span, A>>::new();
-  stack.push(root);
+  let mut stack = SmallStack::<DebugStep<'_, S, Span, A>, A>::new();
+  stack.push_fmt(root)?;
   while let Some(step) = stack.pop() {
     match step {
       DebugStep::Text(s) => f.write_str(s)?,
@@ -1123,11 +1230,12 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
           "FunctionCall {{ span: {:?}, name: {:?}, arguments: [",
           c.span, c.name
         )?;
-        stack.push(DebugStep::Text("] }"));
+        stack.set_alloc(c.arguments.allocator());
+        stack.push_fmt(DebugStep::Text("] }"))?;
         for (i, arg) in c.arguments.iter().enumerate().rev() {
-          stack.push(DebugStep::Expr(arg));
+          stack.push_fmt(DebugStep::Expr(arg))?;
           if i > 0 {
-            stack.push(DebugStep::Text(", "));
+            stack.push_fmt(DebugStep::Text(", "))?;
           }
         }
       }
@@ -1136,17 +1244,19 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
         Expression::Literal(l) => write!(f, "Literal({l:?})")?,
         Expression::FunctionCall(c) => {
           f.write_str("FunctionCall(")?;
-          stack.push(DebugStep::Text(")"));
-          stack.push(DebugStep::Call(c));
+          stack.set_alloc(c.arguments.allocator());
+          stack.push_fmt(DebugStep::Text(")"))?;
+          stack.push_fmt(DebugStep::Call(c))?;
         }
       },
       DebugStep::Block(b) => {
         write!(f, "Block {{ span: {:?}, statements: [", b.span)?;
-        stack.push(DebugStep::Text("] }"));
+        stack.set_alloc(b.statements.allocator());
+        stack.push_fmt(DebugStep::Text("] }"))?;
         for (i, st) in b.statements.iter().enumerate().rev() {
-          stack.push(DebugStep::Stmt(st));
+          stack.push_fmt(DebugStep::Stmt(st))?;
           if i > 0 {
-            stack.push(DebugStep::Text(", "));
+            stack.push_fmt(DebugStep::Text(", "))?;
           }
         }
       }
@@ -1156,13 +1266,15 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
           "SwitchCase {{ span: {:?}, literal: {:?}, block: ",
           c.span, c.literal
         )?;
-        stack.push(DebugStep::Text(" }"));
-        stack.push(DebugStep::Block(&c.block));
+        stack.set_alloc(c.block.statements.allocator());
+        stack.push_fmt(DebugStep::Text(" }"))?;
+        stack.push_fmt(DebugStep::Block(&c.block))?;
       }
       DebugStep::Default(d) => {
         write!(f, "DefaultCase {{ span: {:?}, block: ", d.span)?;
-        stack.push(DebugStep::Text(" }"));
-        stack.push(DebugStep::Block(&d.block));
+        stack.set_alloc(d.block.statements.allocator());
+        stack.push_fmt(DebugStep::Text(" }"))?;
+        stack.push_fmt(DebugStep::Block(&d.block))?;
       }
       DebugStep::Stmt(st) => match st {
         Statement::Leave(l) => write!(f, "Leave({l:?})")?,
@@ -1170,13 +1282,15 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
         Statement::Continue(c) => write!(f, "Continue({c:?})")?,
         Statement::Block(b) => {
           f.write_str("Block(")?;
-          stack.push(DebugStep::Text(")"));
-          stack.push(DebugStep::Block(b));
+          stack.set_alloc(b.statements.allocator());
+          stack.push_fmt(DebugStep::Text(")"))?;
+          stack.push_fmt(DebugStep::Block(b))?;
         }
         Statement::FunctionCall(c) => {
           f.write_str("FunctionCall(")?;
-          stack.push(DebugStep::Text(")"));
-          stack.push(DebugStep::Call(c));
+          stack.set_alloc(c.arguments.allocator());
+          stack.push_fmt(DebugStep::Text(")"))?;
+          stack.push_fmt(DebugStep::Call(c))?;
         }
         Statement::VariableDeclaration(v) => match v {
           VariableDeclaration::Single(s) => {
@@ -1186,9 +1300,14 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
               s.span, s.name
             )?;
             if let Some(val) = &s.value {
-              stack.push(DebugStep::Text(") }))"));
-              stack.push(DebugStep::Expr(val));
-              stack.push(DebugStep::Text("Some("));
+              match val {
+                Expression::FunctionCall(c) => stack.set_alloc(c.arguments.allocator()),
+                Expression::Path(p) => stack.set_alloc(p.segments.allocator()),
+                Expression::Literal(_) => {}
+              }
+              stack.push_fmt(DebugStep::Text(") }))"))?;
+              stack.push_fmt(DebugStep::Expr(val))?;
+              stack.push_fmt(DebugStep::Text("Some("))?;
             } else {
               f.write_str("None }))")?;
             }
@@ -1200,9 +1319,10 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
               m.span, m.names
             )?;
             if let Some(val) = &m.value {
-              stack.push(DebugStep::Text(") }))"));
-              stack.push(DebugStep::Call(val));
-              stack.push(DebugStep::Text("Some("));
+              stack.set_alloc(m.names.allocator());
+              stack.push_fmt(DebugStep::Text(") }))"))?;
+              stack.push_fmt(DebugStep::Call(val))?;
+              stack.push_fmt(DebugStep::Text("Some("))?;
             } else {
               f.write_str("None }))")?;
             }
@@ -1216,9 +1336,10 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
               s.span, s.path
             )?;
             if let Some(val) = &s.value {
-              stack.push(DebugStep::Text(") }))"));
-              stack.push(DebugStep::Expr(val));
-              stack.push(DebugStep::Text("Some("));
+              stack.set_alloc(s.path.segments.allocator());
+              stack.push_fmt(DebugStep::Text(") }))"))?;
+              stack.push_fmt(DebugStep::Expr(val))?;
+              stack.push_fmt(DebugStep::Text("Some("))?;
             } else {
               f.write_str("None }))")?;
             }
@@ -1230,9 +1351,10 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
               m.span, m.paths
             )?;
             if let Some(val) = &m.value {
-              stack.push(DebugStep::Text(") }))"));
-              stack.push(DebugStep::Call(val));
-              stack.push(DebugStep::Text("Some("));
+              stack.set_alloc(m.paths.allocator());
+              stack.push_fmt(DebugStep::Text(") }))"))?;
+              stack.push_fmt(DebugStep::Call(val))?;
+              stack.push_fmt(DebugStep::Text("Some("))?;
             } else {
               f.write_str("None }))")?;
             }
@@ -1240,21 +1362,23 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
         },
         Statement::If(s) => {
           write!(f, "If(IfStatement {{ span: {:?}, condition: ", s.span)?;
-          stack.push(DebugStep::Text(" })"));
-          stack.push(DebugStep::Block(&s.block));
-          stack.push(DebugStep::Text(", block: "));
-          stack.push(DebugStep::Expr(&s.condition));
+          stack.set_alloc(s.block.statements.allocator());
+          stack.push_fmt(DebugStep::Text(" })"))?;
+          stack.push_fmt(DebugStep::Block(&s.block))?;
+          stack.push_fmt(DebugStep::Text(", block: "))?;
+          stack.push_fmt(DebugStep::Expr(&s.condition))?;
         }
         Statement::For(s) => {
           write!(f, "For(ForStatement {{ span: {:?}, init: ", s.span)?;
-          stack.push(DebugStep::Text(" })"));
-          stack.push(DebugStep::Block(&s.block));
-          stack.push(DebugStep::Text(", block: "));
-          stack.push(DebugStep::Block(&s.post));
-          stack.push(DebugStep::Text(", post: "));
-          stack.push(DebugStep::Expr(&s.condition));
-          stack.push(DebugStep::Text(", condition: "));
-          stack.push(DebugStep::Block(&s.init));
+          stack.set_alloc(s.block.statements.allocator());
+          stack.push_fmt(DebugStep::Text(" })"))?;
+          stack.push_fmt(DebugStep::Block(&s.block))?;
+          stack.push_fmt(DebugStep::Text(", block: "))?;
+          stack.push_fmt(DebugStep::Block(&s.post))?;
+          stack.push_fmt(DebugStep::Text(", post: "))?;
+          stack.push_fmt(DebugStep::Expr(&s.condition))?;
+          stack.push_fmt(DebugStep::Text(", condition: "))?;
+          stack.push_fmt(DebugStep::Block(&s.init))?;
         }
         Statement::Switch(s) => {
           write!(
@@ -1262,22 +1386,23 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
             "Switch(SwitchStatement {{ span: {:?}, expression: ",
             s.span
           )?;
-          stack.push(DebugStep::Text(" })"));
+          stack.set_alloc(s.cases.allocator());
+          stack.push_fmt(DebugStep::Text(" })"))?;
           if let Some(d) = &s.default {
-            stack.push(DebugStep::Text(")"));
-            stack.push(DebugStep::Default(d));
-            stack.push(DebugStep::Text("], default: Some("));
+            stack.push_fmt(DebugStep::Text(")"))?;
+            stack.push_fmt(DebugStep::Default(d))?;
+            stack.push_fmt(DebugStep::Text("], default: Some("))?;
           } else {
-            stack.push(DebugStep::Text("], default: None"));
+            stack.push_fmt(DebugStep::Text("], default: None"))?;
           }
           for (i, c) in s.cases.iter().enumerate().rev() {
-            stack.push(DebugStep::Case(c));
+            stack.push_fmt(DebugStep::Case(c))?;
             if i > 0 {
-              stack.push(DebugStep::Text(", "));
+              stack.push_fmt(DebugStep::Text(", "))?;
             }
           }
-          stack.push(DebugStep::Text(", cases: ["));
-          stack.push(DebugStep::Expr(&s.expression));
+          stack.push_fmt(DebugStep::Text(", cases: ["))?;
+          stack.push_fmt(DebugStep::Expr(&s.expression))?;
         }
         Statement::FunctionDefinition(s) => {
           write!(
@@ -1285,8 +1410,9 @@ fn fmt_debug_iter<S: fmt::Debug, Span: fmt::Debug, A: Allocator>(
             "FunctionDefinition(FunctionDefinition {{ span: {:?}, name: {:?}, arguments: {:?}, return_parameters: {:?}, block: ",
             s.span, s.name, s.arguments, s.return_parameters
           )?;
-          stack.push(DebugStep::Text(" })"));
-          stack.push(DebugStep::Block(&s.block));
+          stack.set_alloc(s.block.statements.allocator());
+          stack.push_fmt(DebugStep::Text(" })"))?;
+          stack.push_fmt(DebugStep::Block(&s.block))?;
         }
       },
     }

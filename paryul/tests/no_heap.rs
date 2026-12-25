@@ -11,13 +11,23 @@
 use core::{
   alloc::{AllocError, Allocator, Layout},
   cell::{Cell, UnsafeCell},
+  fmt::{self, Write as _},
   mem::MaybeUninit,
   ptr::NonNull,
 };
 use std::alloc::{Global, GlobalAlloc, System};
 
-use lexsol::tk::{Failure, Halt, Parts, Verbose, parse::parse_in};
-use paryul::{YulVerboseContext, ast::Block, parse_block_in};
+use lexsol::{
+  tk::{Failure, Halt, Parts, Verbose, parse::parse_in},
+  types::keywords::Leave,
+  yul::Lit,
+};
+use paryul::{
+  YulVerboseContext,
+  ast::{Block, Expression, FunctionCall, FunctionName, Statement},
+  parse_block_in,
+};
+use tokora::{SimpleSpan, span::Spanned, types::Ident};
 
 // ── Per-thread global-heap call counter ─────────────────────────────────────────────────────────
 
@@ -64,7 +74,7 @@ fn asks<T>(f: impl FnOnce() -> T) -> (T, u64) {
 
 // ── Fixed-buffer bump arena ─────────────────────────────────────────────────────────────────────
 
-const ARENA: usize = 1 << 16;
+const ARENA: usize = 1 << 17;
 
 /// Bump arena backed by a 16-byte-aligned buffer that can be reset to any byte cap `<= ARENA`.
 struct Arena {
@@ -268,4 +278,213 @@ fn arena_reuse_across_programs_is_deterministic_and_zero_heap() {
     used[1], used[5],
     "identical programs must consume identical arena bytes"
   );
+}
+
+struct CountingWriter(usize);
+
+impl fmt::Write for CountingWriter {
+  fn write_str(&mut self, s: &str) -> fmt::Result {
+    self.0 += s.len();
+    Ok(())
+  }
+}
+
+fn build_deep_block_comb<'a>(
+  arena: &'a Arena,
+  depth: usize,
+) -> Block<&'static str, SimpleSpan, &'a Arena> {
+  let span = SimpleSpan::new(0, 2);
+  let mut cur = Block::new(span, Vec::new_in(arena));
+  for _ in 0..depth {
+    let mut leaf_stmts = Vec::new_in(arena);
+    leaf_stmts.try_reserve_exact(1).expect("arena room");
+    leaf_stmts.push(Statement::Leave(Leave::new(span)));
+    let leaf = Block::new(span, leaf_stmts);
+
+    let mut stmts = Vec::new_in(arena);
+    stmts.try_reserve_exact(2).expect("arena room");
+    stmts.push(Statement::Block(leaf));
+    stmts.push(Statement::Block(cur));
+    cur = Block::new(span, stmts);
+  }
+  cur
+}
+
+fn build_deep_call_comb<'a>(
+  arena: &'a Arena,
+  depth: usize,
+) -> FunctionCall<&'static str, SimpleSpan, &'a Arena> {
+  let span = SimpleSpan::new(0, 1);
+  let f_name = FunctionName::new(Ident::new(span, "f"));
+  let g_name = FunctionName::new(Ident::new(span, "g"));
+  let lit_one = || Expression::Literal(Spanned::new(span, Lit::lit_decimal("1")));
+
+  let mut cur_expr = lit_one();
+  for _ in 0..depth {
+    let mut g_args = Vec::new_in(arena);
+    g_args.try_reserve_exact(1).expect("arena room");
+    g_args.push(lit_one());
+    let g_call = Expression::FunctionCall(FunctionCall::new(span, g_name, g_args));
+
+    let mut f_args = Vec::new_in(arena);
+    f_args.try_reserve_exact(2).expect("arena room");
+    f_args.push(g_call);
+    f_args.push(cur_expr);
+    cur_expr = Expression::FunctionCall(FunctionCall::new(span, f_name, f_args));
+  }
+
+  let mut root_args = Vec::new_in(arena);
+  root_args.try_reserve_exact(1).expect("arena room");
+  root_args.push(cur_expr);
+  FunctionCall::new(span, f_name, root_args)
+}
+
+#[test]
+fn deep_tree_eq_display_and_debug_spill_into_arena_without_heap() {
+  // Depth 40 exceeds SmallStack's 32-slot inline buffer, forcing a spill into `&Arena`.
+  const DEPTH: usize = 40;
+
+  let mut arena = Arena::new();
+  arena.reset(ARENA);
+  let lent = &*arena;
+
+  let ((b1, b2), build_asked) = asks(|| {
+    (
+      build_deep_block_comb(lent, DEPTH),
+      build_deep_block_comb(lent, DEPTH),
+    )
+  });
+  assert_eq!(build_asked, 0, "building deep blocks touched global heap");
+
+  // 1) PartialEq spills into `&Arena` and never touches the global heap.
+  let before_eq = lent.used.get();
+  let (same, eq_asked) = asks(|| b1 == b2);
+  assert!(same);
+  assert_eq!(eq_asked, 0, "deep Block PartialEq touched global heap");
+  assert!(
+    lent.used.get() > before_eq,
+    "deep Block PartialEq must spill into &Arena"
+  );
+
+  // 2) Display spills into `&Arena` and never touches the global heap.
+  let before_disp = lent.used.get();
+  let (disp_res, disp_asked) = asks(|| {
+    let mut w = CountingWriter(0);
+    write!(w, "{b1}").map(|()| w.0)
+  });
+  assert_eq!(disp_asked, 0, "deep Block Display touched global heap");
+  assert!(disp_res.expect("Display fits in arena") > DEPTH * 4);
+  assert!(
+    lent.used.get() > before_disp,
+    "deep Block Display must spill into &Arena"
+  );
+
+  // 3) Debug spills into `&Arena` and never touches the global heap.
+  let before_dbg = lent.used.get();
+  let (dbg_res, dbg_asked) = asks(|| {
+    let mut w = CountingWriter(0);
+    write!(w, "{b1:?}").map(|()| w.0)
+  });
+  assert_eq!(dbg_asked, 0, "deep Block Debug touched global heap");
+  assert!(dbg_res.expect("Debug fits in arena") > DEPTH * 10);
+  assert!(
+    lent.used.get() > before_dbg,
+    "deep Block Debug must spill into &Arena"
+  );
+
+  // 4) Exhausting `&Arena` causes Display and Debug to return `Err(fmt::Error)` with zero global
+  //    heap allocations, and PartialEq to panic instead of falling back to the global heap.
+  lent.size.set(lent.used.get());
+  let (oom_disp, oom_disp_asked) = asks(|| {
+    let mut w = CountingWriter(0);
+    write!(w, "{b1}")
+  });
+  assert_eq!(oom_disp, Err(fmt::Error));
+  assert_eq!(oom_disp_asked, 0, "OOM Block Display touched global heap");
+
+  let (oom_dbg, oom_dbg_asked) = asks(|| {
+    let mut w = CountingWriter(0);
+    write!(w, "{b1:?}")
+  });
+  assert_eq!(oom_dbg, Err(fmt::Error));
+  assert_eq!(oom_dbg_asked, 0, "OOM Block Debug touched global heap");
+
+  let eq_panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b1 == b2)).is_err();
+  assert!(eq_panicked, "OOM Block PartialEq must panic");
+
+  // 5) In-place Drop succeeds with zero global heap calls even while `&Arena` is completely full.
+  let ((), drop_asked) = asks(|| {
+    drop(b1);
+    drop(b2);
+  });
+  assert_eq!(drop_asked, 0, "dropping deep blocks touched global heap");
+
+  // Repeat for deeply nested `FunctionCall` expressions.
+  arena.reset(ARENA);
+  let lent = &*arena;
+
+  let ((c1, c2), build_asked) = asks(|| {
+    (
+      build_deep_call_comb(lent, DEPTH),
+      build_deep_call_comb(lent, DEPTH),
+    )
+  });
+  assert_eq!(build_asked, 0, "building deep calls touched global heap");
+
+  let before_eq = lent.used.get();
+  let (same, eq_asked) = asks(|| c1 == c2);
+  assert!(same);
+  assert_eq!(eq_asked, 0, "deep Call PartialEq touched global heap");
+  assert!(
+    lent.used.get() > before_eq,
+    "deep Call PartialEq must spill into &Arena"
+  );
+
+  let before_disp = lent.used.get();
+  let (disp_res, disp_asked) = asks(|| {
+    let mut w = CountingWriter(0);
+    write!(w, "{c1}").map(|()| w.0)
+  });
+  assert_eq!(disp_asked, 0, "deep Call Display touched global heap");
+  assert!(disp_res.expect("Display fits in arena") > DEPTH * 4);
+  assert!(
+    lent.used.get() > before_disp,
+    "deep Call Display must spill into &Arena"
+  );
+
+  let before_dbg = lent.used.get();
+  let (dbg_res, dbg_asked) = asks(|| {
+    let mut w = CountingWriter(0);
+    write!(w, "{c1:?}").map(|()| w.0)
+  });
+  assert_eq!(dbg_asked, 0, "deep Call Debug touched global heap");
+  assert!(dbg_res.expect("Debug fits in arena") > DEPTH * 10);
+  assert!(
+    lent.used.get() > before_dbg,
+    "deep Call Debug must spill into &Arena"
+  );
+
+  lent.size.set(lent.used.get());
+  let (oom_disp, oom_disp_asked) = asks(|| {
+    let mut w = CountingWriter(0);
+    write!(w, "{c1}")
+  });
+  assert_eq!(oom_disp, Err(fmt::Error));
+  assert_eq!(oom_disp_asked, 0, "OOM Call Display touched global heap");
+
+  let (oom_dbg, oom_dbg_asked) = asks(|| {
+    let mut w = CountingWriter(0);
+    write!(w, "{c1:?}")
+  });
+  assert_eq!(oom_dbg, Err(fmt::Error));
+  assert_eq!(oom_dbg_asked, 0, "OOM Call Debug touched global heap");
+
+  let eq_panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c1 == c2)).is_err();
+  assert!(eq_panicked, "OOM Call PartialEq must panic");
+
+  let ((), drop_asked) = asks(|| {
+    drop(c1);
+    drop(c2);
+  });
+  assert_eq!(drop_asked, 0, "dropping deep calls touched global heap");
 }
