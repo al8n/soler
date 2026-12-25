@@ -2,6 +2,7 @@
 
 mod expr;
 mod literals;
+mod stmt;
 mod types;
 
 use std::vec::Vec;
@@ -27,6 +28,7 @@ use crate::{
 
 pub use expr::expression;
 pub use literals::{literal, try_literal};
+pub use stmt::{block, modifier_block, modifier_statement, statement};
 pub use types::{
   elementary_type_name, function_type_name, mapping_type_name, parameter_list, type_name,
 };

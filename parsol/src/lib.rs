@@ -40,6 +40,7 @@ pub mod parser;
 pub use context::{SolContext, SolError, SolFatalContext, SolToken, SolVerboseContext};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use parser::{
-  elementary_type_name, expression, function_type_name, identifier, identifier_path, literal,
-  mapping_type_name, parameter_list, try_literal, type_name,
+  block, elementary_type_name, expression, function_type_name, identifier, identifier_path,
+  literal, mapping_type_name, modifier_block, modifier_statement, parameter_list, statement,
+  try_literal, type_name,
 };
