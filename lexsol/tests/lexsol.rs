@@ -1,7 +1,7 @@
 #![cfg(all(feature = "solidity", feature = "yul"))]
 
 use lexsol::{
-  Language, State,
+  EvmVersion, Language, State,
   error::{
     DecimalError, EscapeSequenceError, HexStringError, HexadecimalError, StringError,
     sol as sol_err, yul as yul_err,
@@ -554,8 +554,9 @@ fn evm_builtin_as_str_has_no_extra_quotes() {
     "gaslimit",
     "basefee",
     "blobbasefee",
+    "slotnum",
   ];
-  assert_eq!(ALL.len(), 80);
+  assert_eq!(ALL.len(), 81);
   for &name in ALL {
     let builtin = yul::EvmBuiltinFunction::from_bytes(name.as_bytes())
       .unwrap_or_else(|| panic!("missing builtin {name}"));
@@ -712,5 +713,202 @@ fn rowan_syntax_kind_roundtrip_without_unsafe() {
   assert_eq!(
     <sol::Solidity<sol::lossless::SyntaxKind>>::kind_from_raw(sol_raw),
     sol::lossless::SyntaxKind::MultiLineComment
+  );
+}
+
+#[test]
+fn state_size_and_evm_version_preservation_through_assembly() {
+  assert_eq!(
+    core::mem::size_of::<State>(),
+    2 * core::mem::size_of::<usize>()
+  );
+  assert_eq!(EvmVersion::default(), EvmVersion::Osaka);
+  assert_eq!(State::default(), State::solidity());
+  assert_eq!(State::solidity().evm_version(), EvmVersion::Osaka);
+  assert_eq!(State::yul().evm_version(), EvmVersion::Osaka);
+  assert_eq!(State::assembly().evm_version(), EvmVersion::Osaka);
+  assert!(EvmVersion::Homestead < EvmVersion::London);
+  assert!(EvmVersion::London < EvmVersion::Paris);
+  assert!(EvmVersion::Paris < EvmVersion::Cancun);
+  assert!(EvmVersion::Cancun < EvmVersion::Osaka);
+  assert!(EvmVersion::Osaka < EvmVersion::Amsterdam);
+  assert_eq!(EvmVersion::Osaka.as_str(), "osaka");
+  assert_eq!(EvmVersion::Amsterdam.to_string(), "amsterdam");
+
+  // Entering and leaving `assembly { ... }` preserves `EvmVersion`.
+  let src = "assembly { let x := 1 { let y := 2 } } uint256 z = 3;";
+  let start_state = State::solidity().with_evm_version(EvmVersion::London);
+  let mut inp = Input::<FatalContext<'_, syntactic::Lexer<str>, lexsol::error::Errors<char>>>::with(
+    src,
+    start_state,
+    Fatal,
+    lexsol::tk::Limits::DEFAULT,
+  );
+
+  let kw = inp.next().unwrap().unwrap();
+  assert_eq!(
+    kw.data,
+    syntactic::Token::Sol(sol::syntactic::Token::Assembly)
+  );
+  let asm = inp.state().enter_assembly();
+  assert!(asm.is_assembly());
+  assert_eq!(asm.assembly_depth(), 0);
+  assert_eq!(asm.evm_version(), EvmVersion::London);
+  inp.set_state(asm);
+
+  loop {
+    let tok = inp.next().unwrap().unwrap().data;
+    assert!(tok.is_yul());
+    assert_eq!(inp.state().evm_version(), EvmVersion::London);
+    if inp.state().is_solidity() {
+      break;
+    }
+  }
+  assert_eq!(inp.state(), &start_state);
+
+  // Solidity's own tokens do not depend on `EvmVersion`.
+  let sol_src = "uint256 basefee = prevrandao + mcopy + tload + tstore + clz + slotnum;";
+  let hom_toks: Vec<_> = Tokens::<syntactic::Lexer<str>>::resume(
+    sol_src,
+    0,
+    State::solidity().with_evm_version(EvmVersion::Homestead),
+  )
+  .map(|item| item.into_data().unwrap_token())
+  .collect();
+  let ams_toks: Vec<_> = Tokens::<syntactic::Lexer<str>>::resume(
+    sol_src,
+    0,
+    State::solidity().with_evm_version(EvmVersion::Amsterdam),
+  )
+  .map(|item| item.into_data().unwrap_token())
+  .collect();
+  assert_eq!(hom_toks, ams_toks);
+}
+
+#[cfg(feature = "evm")]
+#[test]
+fn evm_version_gates_only_the_nine_solc_exception_builtins() {
+  use yul::EvmBuiltinFunction;
+
+  const GATED: &[(&str, EvmVersion, EvmVersion, EvmBuiltinFunction)] = &[
+    (
+      "basefee",
+      EvmVersion::Berlin,
+      EvmVersion::London,
+      EvmBuiltinFunction::BASEFEE,
+    ),
+    (
+      "prevrandao",
+      EvmVersion::London,
+      EvmVersion::Paris,
+      EvmBuiltinFunction::PREVRANDAO,
+    ),
+    (
+      "blobhash",
+      EvmVersion::Shanghai,
+      EvmVersion::Cancun,
+      EvmBuiltinFunction::BLOBHASH,
+    ),
+    (
+      "blobbasefee",
+      EvmVersion::Shanghai,
+      EvmVersion::Cancun,
+      EvmBuiltinFunction::BLOBBASEFEE,
+    ),
+    (
+      "mcopy",
+      EvmVersion::Shanghai,
+      EvmVersion::Cancun,
+      EvmBuiltinFunction::MCOPY,
+    ),
+    (
+      "tload",
+      EvmVersion::Shanghai,
+      EvmVersion::Cancun,
+      EvmBuiltinFunction::TLOAD,
+    ),
+    (
+      "tstore",
+      EvmVersion::Shanghai,
+      EvmVersion::Cancun,
+      EvmBuiltinFunction::TSTORE,
+    ),
+    (
+      "clz",
+      EvmVersion::Prague,
+      EvmVersion::Osaka,
+      EvmBuiltinFunction::CLZ,
+    ),
+    (
+      "slotnum",
+      EvmVersion::Osaka,
+      EvmVersion::Amsterdam,
+      EvmBuiltinFunction::SLOTNUM,
+    ),
+  ];
+
+  for &(word, before, at, builtin) in GATED {
+    assert_eq!(builtin.min_evm_version(), at);
+    assert!(!builtin.is_active_in(before));
+    assert!(builtin.is_active_in(at));
+
+    // Standalone Yul syntactic lexer: inactive -> Identifier, active -> EvmBuiltin.
+    let syn_before: Vec<_> =
+      Tokens::<yul::syntactic::Lexer<str>>::resume(word, 0, State::yul().with_evm_version(before))
+        .map(|item| item.into_data().unwrap_token().kind())
+        .collect();
+    assert_eq!(syn_before, vec![yul::syntactic::TokenKind::Identifier]);
+
+    let syn_at: Vec<_> =
+      Tokens::<yul::syntactic::Lexer<str>>::resume(word, 0, State::yul().with_evm_version(at))
+        .map(|item| item.into_data().unwrap_token().kind())
+        .collect();
+    assert_eq!(syn_at, vec![yul::syntactic::TokenKind::EvmBuiltin(builtin)]);
+
+    // Standalone Yul lossless lexer agrees.
+    let loss_before: Vec<_> =
+      Tokens::<yul::lossless::Lexer<str>>::resume(word, 0, State::yul().with_evm_version(before))
+        .map(|item| item.into_data().unwrap_token().kind())
+        .collect();
+    assert_eq!(loss_before, vec![yul::lossless::TokenKind::Identifier]);
+
+    let loss_at: Vec<_> =
+      Tokens::<yul::lossless::Lexer<str>>::resume(word, 0, State::yul().with_evm_version(at))
+        .map(|item| item.into_data().unwrap_token().kind())
+        .collect();
+    assert_eq!(loss_at, vec![yul::lossless::TokenKind::EvmBuiltin(builtin)]);
+  }
+
+  // Default state is Osaka: `clz` is reserved, `slotnum` is an ordinary identifier.
+  let default_toks: Vec<_> = Tokens::<yul::syntactic::Lexer<str>>::new("clz slotnum")
+    .map(|item| item.into_data().unwrap_token().kind())
+    .collect();
+  assert_eq!(
+    default_toks,
+    vec![
+      yul::syntactic::TokenKind::EvmBuiltin(EvmBuiltinFunction::CLZ),
+      yul::syntactic::TokenKind::Identifier,
+    ]
+  );
+
+  // Non-exception EVM built-ins (including `difficulty`, `chainid`, `shl`, `create2`) stay
+  // reserved even on Homestead.
+  let always_reserved: Vec<_> = Tokens::<yul::syntactic::Lexer<str>>::resume(
+    "add difficulty chainid shl create2 selfbalance",
+    0,
+    State::yul().with_evm_version(EvmVersion::Homestead),
+  )
+  .map(|item| item.into_data().unwrap_token().kind())
+  .collect();
+  assert_eq!(
+    always_reserved,
+    vec![
+      yul::syntactic::TokenKind::EvmBuiltin(EvmBuiltinFunction::ADD),
+      yul::syntactic::TokenKind::EvmBuiltin(EvmBuiltinFunction::DIFFICULTY),
+      yul::syntactic::TokenKind::EvmBuiltin(EvmBuiltinFunction::CHAINID),
+      yul::syntactic::TokenKind::EvmBuiltin(EvmBuiltinFunction::SHL),
+      yul::syntactic::TokenKind::EvmBuiltin(EvmBuiltinFunction::CREATE2),
+      yul::syntactic::TokenKind::EvmBuiltin(EvmBuiltinFunction::SELFBALANCE),
+    ]
   );
 }

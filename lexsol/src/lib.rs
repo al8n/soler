@@ -19,7 +19,7 @@ extern crate std;
 #[doc(hidden)]
 pub use tokora::next as tk;
 
-pub use state::{Language, State};
+pub use state::{EvmVersion, Language, State};
 pub use text::{CharUnit, SourceText};
 
 /// Lexer mode state shared by Solidity and Yul.

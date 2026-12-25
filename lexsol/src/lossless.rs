@@ -136,7 +136,14 @@ where
     match state.language() {
       Language::Solidity => sol::scan_sol_lossless(src, at, out, TokenKind::Sol, wrap_sol_errors),
       Language::Yul => {
-        let scan = yul::scan_yul_lossless(src, at, out, TokenKind::Yul, wrap_yul_errors);
+        let scan = yul::scan_yul_lossless(
+          src,
+          at,
+          state.evm_version(),
+          out,
+          TokenKind::Yul,
+          wrap_yul_errors,
+        );
         match &scan {
           Scan::Token {
             kind: TokenKind::Yul(yul::TokenKind::LBrace),

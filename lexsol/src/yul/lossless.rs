@@ -12,6 +12,7 @@ use tokora::{
 use super::EvmBuiltinFunction;
 use super::{Lit, syntactic::TokenKind as SynKind};
 use crate::{
+  EvmVersion, State,
   error::yul as error,
   text::{
     SourceText, block_comment_end, emit_scan_error, ident_end, line_comment_end,
@@ -570,6 +571,7 @@ impl<S> TryFrom<Token<S>> for EvmBuiltinFunction<S> {
 pub(crate) fn scan_yul_lossless<'inp, S, K, Tok, OutErr>(
   src: &'inp S,
   at: usize,
+  evm_version: EvmVersion,
   out: &mut Aside<Tok, OutErr>,
   map_kind: fn(TokenKind) -> K,
   wrap_err: fn(error::Errors<S::Unit>) -> OutErr,
@@ -611,7 +613,7 @@ where
         };
       }
       return Scan::Token {
-        kind: map_kind(super::syntactic::classify_yul_word(word).into()),
+        kind: map_kind(super::syntactic::classify_yul_word(word, evm_version).into()),
         start: at,
         end,
       };
@@ -845,7 +847,7 @@ where
   type Offset = usize;
   type Source = S;
   type Token = Token<S::Piece>;
-  type State = ();
+  type State = State;
   type Scratch = ();
   type Span = SimpleSpan;
 
@@ -853,13 +855,14 @@ where
   fn scan(
     src: &'inp Self::Source,
     at: Self::Offset,
-    (): &mut Self::State,
+    state: &mut Self::State,
     out: &mut Aside<Self::Token, tk::LexErrorOf<'inp, Self>>,
     (): &mut Self::Scratch,
   ) -> Scan<TokenKind> {
     scan_yul_lossless(
       src,
       at,
+      state.evm_version(),
       out,
       core::convert::identity,
       core::convert::identity,
@@ -956,6 +959,7 @@ super::syntax_kind!(
       "gaslimit",
       "basefee",
       "blobbasefee",
+      "slotnum",
     ]
     /// Line comment syntax kind.
     LineComment,

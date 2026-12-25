@@ -12,6 +12,7 @@ use tokora::{
 use super::EvmBuiltinFunction;
 use super::Lit;
 use crate::{
+  EvmVersion, State,
   error::yul as error,
   text::{
     CLASSES, SourceText, WHITESPACE, block_comment_end, emit_scan_error, ident_end,
@@ -532,7 +533,10 @@ impl<S> TryFrom<Token<S>> for EvmBuiltinFunction<S> {
 }
 
 #[inline(always)]
-pub(crate) fn classify_yul_word(word: &[u8]) -> TokenKind {
+pub(crate) fn classify_yul_word(word: &[u8], evm_version: EvmVersion) -> TokenKind {
+  #[cfg(not(feature = "evm"))]
+  let _ = evm_version;
+
   match word.len() {
     2 if word == b"if" => return TokenKind::If,
     3 => match word {
@@ -562,7 +566,9 @@ pub(crate) fn classify_yul_word(word: &[u8]) -> TokenKind {
   }
 
   #[cfg(feature = "evm")]
-  if let Some(builtin) = EvmBuiltinFunction::from_bytes(word) {
+  if let Some(builtin) = EvmBuiltinFunction::from_bytes(word)
+    && builtin.is_active_in(evm_version)
+  {
     return TokenKind::EvmBuiltin(builtin);
   }
 
@@ -574,6 +580,7 @@ pub(crate) fn classify_yul_word(word: &[u8]) -> TokenKind {
 pub(crate) fn scan_yul<'inp, S, K, Tok, OutErr>(
   src: &'inp S,
   mut at: usize,
+  evm_version: EvmVersion,
   out: &mut Aside<Tok, OutErr>,
   map_kind: fn(TokenKind) -> K,
   wrap_err: fn(error::Errors<S::Unit>) -> OutErr,
@@ -621,7 +628,7 @@ where
           };
         }
         return Scan::Token {
-          kind: map_kind(classify_yul_word(word)),
+          kind: map_kind(classify_yul_word(word, evm_version)),
           start: at,
           end,
         };
@@ -810,7 +817,7 @@ where
   type Offset = usize;
   type Source = S;
   type Token = Token<S::Piece>;
-  type State = ();
+  type State = State;
   type Scratch = ();
   type Span = SimpleSpan;
 
@@ -818,13 +825,14 @@ where
   fn scan(
     src: &'inp Self::Source,
     at: Self::Offset,
-    (): &mut Self::State,
+    state: &mut Self::State,
     out: &mut Aside<Self::Token, tk::LexErrorOf<'inp, Self>>,
     (): &mut Self::Scratch,
   ) -> Scan<TokenKind> {
     scan_yul(
       src,
       at,
+      state.evm_version(),
       out,
       core::convert::identity,
       core::convert::identity,
@@ -920,6 +928,7 @@ super::syntax_kind!(
     "gaslimit",
     "basefee",
     "blobbasefee",
+    "slotnum",
   ]}
 );
 
