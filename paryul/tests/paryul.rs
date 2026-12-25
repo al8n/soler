@@ -297,6 +297,35 @@ fn switch_and_delimiter_error_diagnostics() {
 }
 
 #[test]
+#[ignore = "next pin: tokora reports trailing separator before unclosed delimiter"]
+fn trailing_comma_before_eof_reports_trailing_separator_first() {
+  let err = parse_expression("f(1,").unwrap_err();
+  assert!(matches!(
+    err,
+    Failure::Error(Error::UnexpectedTrailingSeparator(_))
+  ));
+
+  let parts = Parts::new_in(Verbose::new_in(std::alloc::Global), std::alloc::Global);
+  let (res, parts) = parse_in::<YulVerboseContext<'_, str>, _>(paryul::expression, "f(1,", parts);
+  assert!(res.is_ok());
+  let errs: Vec<_> = parts.emitter.errors().collect();
+  assert_eq!(errs.len(), 2);
+  assert!(errs[0].1.is_unexpected_trailing_separator());
+  assert!(errs[1].1.is_unclosed());
+}
+
+#[test]
+#[ignore = "next pin: tokora reports missing separator before element diagnostic"]
+fn missing_comma_before_invalid_param_reports_missing_separator_first() {
+  let (res, parts) = parse_block_in("{ function f(a if) {} }", std::alloc::Global);
+  assert!(res.is_ok());
+  let errs: Vec<_> = parts.emitter.errors().collect();
+  assert_eq!(errs.len(), 2);
+  assert!(errs[0].1.is_missing_separator());
+  assert!(errs[1].1.is_invalid_variable_name());
+}
+
+#[test]
 fn limits_depth_budget_and_incomplete_halt_cleanly() {
   // Depth limit on nested blocks
   let deep = "{ { { { } } } }";

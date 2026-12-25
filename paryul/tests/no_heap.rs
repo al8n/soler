@@ -289,10 +289,7 @@ impl fmt::Write for CountingWriter {
   }
 }
 
-fn build_deep_block_comb<'a>(
-  arena: &'a Arena,
-  depth: usize,
-) -> Block<&'static str, SimpleSpan, &'a Arena> {
+fn build_deep_block_comb(arena: &Arena, depth: usize) -> Block<&'static str, SimpleSpan, &Arena> {
   let span = SimpleSpan::new(0, 2);
   let mut cur = Block::new(span, Vec::new_in(arena));
   for _ in 0..depth {
@@ -310,10 +307,10 @@ fn build_deep_block_comb<'a>(
   cur
 }
 
-fn build_deep_call_comb<'a>(
-  arena: &'a Arena,
+fn build_deep_call_comb(
+  arena: &Arena,
   depth: usize,
-) -> FunctionCall<&'static str, SimpleSpan, &'a Arena> {
+) -> FunctionCall<&'static str, SimpleSpan, &Arena> {
   let span = SimpleSpan::new(0, 1);
   let f_name = FunctionName::new(Ident::new(span, "f"));
   let g_name = FunctionName::new(Ident::new(span, "g"));
