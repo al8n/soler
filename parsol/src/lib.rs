@@ -14,3 +14,6 @@ extern crate alloc as std;
 #[cfg(feature = "std")]
 #[allow(unused_extern_crates)]
 extern crate std;
+
+/// Re-exported lexer crate.
+pub use lexsol;
