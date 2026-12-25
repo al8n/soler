@@ -1540,6 +1540,29 @@ fn eq_stmt_iter<'a, S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>(
   true
 }
 
+impl<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator>
+  PartialEq<ParameterDeclaration<S, Span, B>> for ParameterDeclaration<S, Span, A>
+{
+  fn eq(&self, other: &ParameterDeclaration<S, Span, B>) -> bool {
+    self.span == other.span
+      && self.location == other.location
+      && self.name == other.name
+      && eq_et_iter(EqET::Type(&self.ty, &other.ty))
+  }
+}
+
+impl<S: Eq, Span: Eq, A: Allocator> Eq for ParameterDeclaration<S, Span, A> {}
+
+impl<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator> PartialEq<CallArguments<S, Span, B>>
+  for CallArguments<S, Span, A>
+{
+  fn eq(&self, other: &CallArguments<S, Span, B>) -> bool {
+    eq_call_args_top(self, other)
+  }
+}
+
+impl<S: Eq, Span: Eq, A: Allocator> Eq for CallArguments<S, Span, A> {}
+
 impl<S: PartialEq, Span: PartialEq, A: Allocator, B: Allocator> PartialEq<TypeName<S, Span, B>>
   for TypeName<S, Span, A>
 {
@@ -2123,6 +2146,18 @@ fn fmt_stmt_display<S: fmt::Display, Span, A: Allocator>(
     }
   }
   Ok(())
+}
+
+impl<S: fmt::Display, Span, A: Allocator> fmt::Display for ParameterDeclaration<S, Span, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_et_display(DispET::Param(self), f)
+  }
+}
+
+impl<S: fmt::Display, Span, A: Allocator> fmt::Display for CallArguments<S, Span, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_call_args_display(self, f)
+  }
 }
 
 impl<S: fmt::Display, Span, A: Allocator> fmt::Display for TypeName<S, Span, A> {

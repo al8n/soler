@@ -4,7 +4,7 @@ use core::fmt;
 
 use derive_more::{Display, IsVariant};
 use lexsol::{
-  sol::{Denomination, FixedBytes, Int, Uint},
+  sol::{Denomination, FixedBytes, Int, LitStr, Uint},
   types::{LitBool, LitNumber},
 };
 use tokora::{
@@ -575,4 +575,410 @@ unit_stmt! {
 unit_stmt! {
   /// A modifier body placeholder statement (`_;`).
   pub struct PlaceholderStatement => "_;";
+}
+
+// ── Top-level & contract item leaves (non-allocating) ───────────────────────────────────────────
+
+/// Kind of a Solidity contract-like declaration (`contract`, `interface`, or `library`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Display, IsVariant)]
+#[non_exhaustive]
+pub enum ContractKind {
+  /// `contract`
+  #[display("contract")]
+  Contract,
+  /// `interface`
+  #[display("interface")]
+  Interface,
+  /// `library`
+  #[display("library")]
+  Library,
+}
+
+/// Kind of a Solidity callable definition (`function`, `constructor`, `fallback`, or `receive`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Display, IsVariant)]
+#[non_exhaustive]
+pub enum FunctionKind {
+  /// `function`
+  #[display("function")]
+  Function,
+  /// `constructor`
+  #[display("constructor")]
+  Constructor,
+  /// `fallback`
+  #[display("fallback")]
+  Fallback,
+  /// `receive`
+  #[display("receive")]
+  Receive,
+}
+
+/// One of the 15 user-definable operators allowed in `using { f as <op> } for T global;`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Display, IsVariant)]
+#[non_exhaustive]
+pub enum UserDefinedOperator {
+  /// `&`
+  #[display("&")]
+  BitAnd,
+  /// `|`
+  #[display("|")]
+  BitOr,
+  /// `^`
+  #[display("^")]
+  BitXor,
+  /// `~`
+  #[display("~")]
+  BitNot,
+  /// `+`
+  #[display("+")]
+  Add,
+  /// `-`
+  #[display("-")]
+  Sub,
+  /// `*`
+  #[display("*")]
+  Mul,
+  /// `/`
+  #[display("/")]
+  Div,
+  /// `%`
+  #[display("%")]
+  Mod,
+  /// `==`
+  #[display("==")]
+  Eq,
+  /// `!=`
+  #[display("!=")]
+  Ne,
+  /// `<`
+  #[display("<")]
+  Lt,
+  /// `<=`
+  #[display("<=")]
+  Le,
+  /// `>`
+  #[display(">")]
+  Gt,
+  /// `>=`
+  #[display(">=")]
+  Ge,
+}
+
+/// A `pragma <name> [<value>];` directive.
+///
+/// The directive body after `name` is stored as a single raw source slice up to `;` without
+/// allocating, matching `solc`'s token scan through `;`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct PragmaDirective<S, Span = SimpleSpan> {
+  span: Span,
+  name: Spanned<S, Span>,
+  value: Option<Spanned<S, Span>>,
+}
+
+impl<S, Span> AsSpan<Span> for PragmaDirective<S, Span> {
+  #[inline(always)]
+  fn as_span(&self) -> &Span {
+    &self.span
+  }
+}
+
+impl<S: fmt::Display, Span> fmt::Display for PragmaDirective<S, Span> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "pragma {}", self.name.data())?;
+    if let Some(val) = &self.value {
+      write!(f, " {}", val.data())?;
+    }
+    f.write_str(";")
+  }
+}
+
+impl<S, Span> PragmaDirective<S, Span> {
+  /// Creates a new pragma directive.
+  #[inline(always)]
+  pub const fn new(span: Span, name: Spanned<S, Span>, value: Option<Spanned<S, Span>>) -> Self {
+    Self { span, name, value }
+  }
+
+  /// Returns a copy of the span covering `pragma ... ;`.
+  #[inline(always)]
+  pub const fn span(&self) -> Span
+  where
+    Span: Copy,
+  {
+    self.span
+  }
+
+  /// Returns a reference to the span.
+  #[inline(always)]
+  pub const fn span_ref(&self) -> &Span {
+    &self.span
+  }
+
+  /// Returns the pragma target name (e.g. `solidity`, `abicoder`, `experimental`).
+  #[inline(always)]
+  pub const fn name(&self) -> &Spanned<S, Span> {
+    &self.name
+  }
+
+  /// Returns the optional raw value slice between `name` and `;`.
+  #[inline(always)]
+  pub const fn value(&self) -> Option<&Spanned<S, Span>> {
+    self.value.as_ref()
+  }
+}
+
+/// A user-defined value type definition (`type MyInt is uint256;`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct UserDefinedValueTypeDefinition<S, Span = SimpleSpan> {
+  span: Span,
+  name: Identifier<S, Span>,
+  underlying: ElementaryType<S, Span>,
+}
+
+impl<S, Span> AsSpan<Span> for UserDefinedValueTypeDefinition<S, Span> {
+  #[inline(always)]
+  fn as_span(&self) -> &Span {
+    &self.span
+  }
+}
+
+impl<S: fmt::Display, Span> fmt::Display for UserDefinedValueTypeDefinition<S, Span> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "type {} is {};", self.name, self.underlying)
+  }
+}
+
+impl<S, Span> UserDefinedValueTypeDefinition<S, Span> {
+  /// Creates a new user-defined value type definition.
+  #[inline(always)]
+  pub const fn new(
+    span: Span,
+    name: Identifier<S, Span>,
+    underlying: ElementaryType<S, Span>,
+  ) -> Self {
+    Self {
+      span,
+      name,
+      underlying,
+    }
+  }
+
+  /// Returns a copy of the span.
+  #[inline(always)]
+  pub const fn span(&self) -> Span
+  where
+    Span: Copy,
+  {
+    self.span
+  }
+
+  /// Returns a reference to the span.
+  #[inline(always)]
+  pub const fn span_ref(&self) -> &Span {
+    &self.span
+  }
+
+  /// Returns the declared type name.
+  #[inline(always)]
+  pub const fn name(&self) -> &Identifier<S, Span> {
+    &self.name
+  }
+
+  /// Returns the underlying elementary type.
+  #[inline(always)]
+  pub const fn underlying(&self) -> &ElementaryType<S, Span> {
+    &self.underlying
+  }
+}
+
+/// A single imported symbol alias (`Foo` or `Foo as Bar`) in `import { ... } from "...";`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct ImportAlias<S, Span = SimpleSpan> {
+  span: Span,
+  symbol: Identifier<S, Span>,
+  alias: Option<Identifier<S, Span>>,
+}
+
+impl<S, Span> AsSpan<Span> for ImportAlias<S, Span> {
+  #[inline(always)]
+  fn as_span(&self) -> &Span {
+    &self.span
+  }
+}
+
+impl<S: fmt::Display, Span> fmt::Display for ImportAlias<S, Span> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(&self.symbol, f)?;
+    if let Some(alias) = &self.alias {
+      write!(f, " as {alias}")?;
+    }
+    Ok(())
+  }
+}
+
+impl<S, Span> ImportAlias<S, Span> {
+  /// Creates a new import symbol alias.
+  #[inline(always)]
+  pub const fn new(
+    span: Span,
+    symbol: Identifier<S, Span>,
+    alias: Option<Identifier<S, Span>>,
+  ) -> Self {
+    Self {
+      span,
+      symbol,
+      alias,
+    }
+  }
+
+  /// Returns a copy of the span.
+  #[inline(always)]
+  pub const fn span(&self) -> Span
+  where
+    Span: Copy,
+  {
+    self.span
+  }
+
+  /// Returns a reference to the span.
+  #[inline(always)]
+  pub const fn span_ref(&self) -> &Span {
+    &self.span
+  }
+
+  /// Returns the imported symbol identifier.
+  #[inline(always)]
+  pub const fn symbol(&self) -> &Identifier<S, Span> {
+    &self.symbol
+  }
+
+  /// Returns the optional local alias after `as`.
+  #[inline(always)]
+  pub const fn alias(&self) -> Option<&Identifier<S, Span>> {
+    self.alias.as_ref()
+  }
+}
+
+/// A direct path import (`import "a.sol";` or `import "a.sol" as A;`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct ImportPath<S, Span = SimpleSpan> {
+  span: Span,
+  path: Spanned<LitStr<S>, Span>,
+  alias: Option<Identifier<S, Span>>,
+}
+
+impl<S, Span> AsSpan<Span> for ImportPath<S, Span> {
+  #[inline(always)]
+  fn as_span(&self) -> &Span {
+    &self.span
+  }
+}
+
+impl<S: fmt::Display, Span> fmt::Display for ImportPath<S, Span> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(self.path.data().source_ref(), f)?;
+    if let Some(alias) = &self.alias {
+      write!(f, " as {alias}")?;
+    }
+    Ok(())
+  }
+}
+
+impl<S, Span> ImportPath<S, Span> {
+  /// Creates a new path import.
+  #[inline(always)]
+  pub const fn new(
+    span: Span,
+    path: Spanned<LitStr<S>, Span>,
+    alias: Option<Identifier<S, Span>>,
+  ) -> Self {
+    Self { span, path, alias }
+  }
+
+  /// Returns a copy of the span.
+  #[inline(always)]
+  pub const fn span(&self) -> Span
+  where
+    Span: Copy,
+  {
+    self.span
+  }
+
+  /// Returns a reference to the span.
+  #[inline(always)]
+  pub const fn span_ref(&self) -> &Span {
+    &self.span
+  }
+
+  /// Returns the imported path string literal.
+  #[inline(always)]
+  pub const fn path(&self) -> &Spanned<LitStr<S>, Span> {
+    &self.path
+  }
+
+  /// Returns the optional unit alias after `as`.
+  #[inline(always)]
+  pub const fn alias(&self) -> Option<&Identifier<S, Span>> {
+    self.alias.as_ref()
+  }
+}
+
+/// A wildcard namespace import (`import * as A from "a.sol";`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct ImportWildcard<S, Span = SimpleSpan> {
+  span: Span,
+  alias: Identifier<S, Span>,
+  path: Spanned<LitStr<S>, Span>,
+}
+
+impl<S, Span> AsSpan<Span> for ImportWildcard<S, Span> {
+  #[inline(always)]
+  fn as_span(&self) -> &Span {
+    &self.span
+  }
+}
+
+impl<S: fmt::Display, Span> fmt::Display for ImportWildcard<S, Span> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+      f,
+      "* as {} from {}",
+      self.alias,
+      self.path.data().source_ref()
+    )
+  }
+}
+
+impl<S, Span> ImportWildcard<S, Span> {
+  /// Creates a new wildcard import.
+  #[inline(always)]
+  pub const fn new(span: Span, alias: Identifier<S, Span>, path: Spanned<LitStr<S>, Span>) -> Self {
+    Self { span, alias, path }
+  }
+
+  /// Returns a copy of the span.
+  #[inline(always)]
+  pub const fn span(&self) -> Span
+  where
+    Span: Copy,
+  {
+    self.span
+  }
+
+  /// Returns a reference to the span.
+  #[inline(always)]
+  pub const fn span_ref(&self) -> &Span {
+    &self.span
+  }
+
+  /// Returns the namespace alias after `* as`.
+  #[inline(always)]
+  pub const fn alias(&self) -> &Identifier<S, Span> {
+    &self.alias
+  }
+
+  /// Returns the imported path string literal.
+  #[inline(always)]
+  pub const fn path(&self) -> &Spanned<LitStr<S>, Span> {
+    &self.path
+  }
 }
