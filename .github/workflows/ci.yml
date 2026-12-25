@@ -170,6 +170,7 @@ jobs:
       - name: Run parsol against solc v0.8.39 syntaxTests
         env:
           RUSTFLAGS: -D warnings
+          SOLC_CORPUS_REQUIRED: '1'
         run: bash ci/solc_corpus.sh
 
   miri-sb:

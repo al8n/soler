@@ -10,16 +10,17 @@ use lexsol::{
   tk::{Failure, Fatal, Halt, Input, Limits, Parts, Verbose, parse::parse_in},
 };
 use parsol::{
-  SolFatalContext, SolVerboseContext,
+  DEFAULT_MAX_DEPTH, SolFatalContext, SolVerboseContext,
   ast::{
     ArrayTypeName, AssignOp, BinaryExpression, BinaryOp, Block, BreakStatement, CallArguments,
-    CommentKind, DataLocation, ElementaryType, ElementaryTypeKind, Expression, Identifier,
-    NewExpression, PostfixOp, StateMutability, Statement, TypeName, UnaryOp,
-    VariableDeclarationTarget, Visibility, comments_in, leading_natspec,
+    CommentKind, ContractKind, DataLocation, ElementaryType, ElementaryTypeKind, Expression,
+    FunctionKind, Identifier, NewExpression, PostfixOp, StateMutability, Statement, TypeName,
+    UnaryOp, UserDefinedOperator, VariableDeclarationTarget, VariableMutability, Visibility,
+    comments_in, leading_natspec,
   },
   error::{Error, ExpectedConstruct},
-  parse_block, parse_block_in, parse_expression, parse_statement, parse_statement_in,
-  parse_type_name,
+  parse_block, parse_block_in, parse_expression, parse_program, parse_source_unit,
+  parse_source_unit_in, parse_statement, parse_statement_in, parse_type_name,
 };
 use tokora::{SimpleSpan, span::Spanned};
 
@@ -1101,4 +1102,475 @@ fn limits_and_incomplete_streaming_stop_cleanly() {
   let (res, parts) = parse_statement_in("uint256 x = 42;", Global);
   assert!(res.is_ok());
   assert_eq!(parts.emitter.errors().count(), 0);
+}
+
+#[test]
+fn parses_full_source_unit_contracts_items_and_roundtrips() {
+  let src = concat!(
+    "pragma solidity ^0.8.28;\n",
+    "pragma abicoder v2;\n",
+    "import \"./a.sol\";\n",
+    "import './b.sol' as B;\n",
+    "import * as All from \"./c.sol\";\n",
+    "import { Foo, Bar as Baz } from \"./d.sol\";\n",
+    "type Wad is uint256;\n",
+    "struct TopStruct { uint256 x; mapping(address => uint256) m; }\n",
+    "enum TopEnum { A, B, C }\n",
+    "event TopEvent(address indexed from, uint256 amount) anonymous;\n",
+    "error TopError(uint256 code);\n",
+    "uint256 constant TOP_CONST = 42;\n",
+    "function addWad(Wad a, Wad b) pure returns (Wad) { return a; }\n",
+    "using { addWad as + } for Wad global;\n",
+    "using MathLib for *;\n",
+    "interface IToken {\n",
+    "  function transfer(address to, uint256 amount) external returns (bool);\n",
+    "}\n",
+    "library MathLib {\n",
+    "  function inc(uint256 x) internal pure returns (uint256) { return x + 1; }\n",
+    "}\n",
+    "/// @title Vault\n",
+    "abstract contract Vault is Ownable(msg.sender), ReentrancyGuard layout at 2 ** 16 {\n",
+    "  using MathLib for uint256;\n",
+    "  type Inner is bytes32;\n",
+    "  struct Entry { uint256 val; }\n",
+    "  enum State { Idle, Active }\n",
+    "  event Deposited(address indexed who, uint256 value);\n",
+    "  error Insufficient(uint256 have, uint256 want);\n",
+    "  uint256 public immutable cap = 1000;\n",
+    "  uint256 transient lock;\n",
+    "  uint256 public transient = 1;\n",
+    "  uint256 transient transient;\n",
+    "  uint256 public override(BaseA, BaseB) total;\n",
+    "  function() external public cb;\n",
+    "  function() public localCb;\n",
+    "  function() external internal extIntCb;\n",
+    "  function() internal internal intIntCb;\n",
+    "  function() external[] public cbs;\n",
+    "  error public errVar;\n",
+    "  constructor(uint256 _cap) payable Ownable(msg.sender) { cap = _cap; }\n",
+    "  modifier onlyAuth virtual { _; _ = 1; }\n",
+    "  modifier withParam(uint256 a) override(BaseA) virtual;\n",
+    "  /// @notice Deposit funds\n",
+    "  function deposit() external payable virtual override(IToken) onlyAuth returns (bool ok) {\n",
+    "    assembly \"evmasm\" (\"memory-safe\") { let s := sload(0) }\n",
+    "    return true;\n",
+    "  }\n",
+    "  function fallback() internal pure {}\n",
+    "  function receive() internal pure {}\n",
+    "  fallback(bytes calldata data) external payable returns (bytes memory out) { return data; }\n",
+    "  receive() external payable {}\n",
+    "}\n",
+    "contract LayoutFirst layout at 0x100 is BaseA, BaseB {}\n",
+  );
+
+  let unit = parse_source_unit(src).expect("full Solidity source unit");
+  let prog = parse_program(src).expect("parse_program alias");
+  assert_eq!(unit, prog);
+  assert_eq!(unit.items().len(), 19);
+
+  // Verify pragma, imports, using, contract kinds, storage layout, transient, function vars.
+  let p0 = unit.items()[0].unwrap_pragma_ref();
+  assert_eq!(*p0.name().data(), "solidity");
+  assert_eq!(*p0.value().expect("pragma value").data(), "^0.8.28");
+
+  let using_op = unit.items()[13].unwrap_using_ref();
+  assert!(using_op.is_global());
+  let fns = using_op.kind().unwrap_functions_ref();
+  assert_eq!(fns.len(), 1);
+  assert_eq!(
+    *fns[0].operator().expect("operator").data(),
+    UserDefinedOperator::Add
+  );
+
+  let iface = unit.items()[15].unwrap_contract_ref();
+  assert_eq!(iface.kind(), ContractKind::Interface);
+  assert!(!iface.is_abstract());
+
+  let lib = unit.items()[16].unwrap_contract_ref();
+  assert_eq!(lib.kind(), ContractKind::Library);
+
+  let vault = unit.items()[17].unwrap_contract_ref();
+  assert!(vault.is_abstract());
+  assert_eq!(vault.kind(), ContractKind::Contract);
+  assert_eq!(vault.bases().len(), 2);
+  assert!(vault.storage_layout().is_some());
+  assert_eq!(vault.items().len(), 25);
+
+  // NatSpec leading comment reaches `Vault` cleanly.
+  let vault_ns: Vec<_> = leading_natspec(src, lib.span().end(), vault.span().start()).collect();
+  assert_eq!(vault_ns.len(), 1);
+  assert_eq!(*vault_ns[0].raw_ref(), "/// @title Vault");
+
+  // State variable specifiers: immutable, transient, variable named `transient`, double `transient`.
+  let cap_var = vault.items()[6].unwrap_state_variable_ref();
+  assert_eq!(
+    cap_var.mutability().expect("immutable").data(),
+    &VariableMutability::Immutable
+  );
+  let lock_var = vault.items()[7].unwrap_state_variable_ref();
+  assert_eq!(
+    lock_var.location().expect("transient").data(),
+    &DataLocation::Transient
+  );
+  assert_eq!(lock_var.name().source_ref(), &"lock");
+
+  let named_transient = vault.items()[8].unwrap_state_variable_ref();
+  assert!(named_transient.location().is_none());
+  assert_eq!(named_transient.name().source_ref(), &"transient");
+
+  let double_transient = vault.items()[9].unwrap_state_variable_ref();
+  assert_eq!(
+    double_transient.location().expect("transient").data(),
+    &DataLocation::Transient
+  );
+  assert_eq!(double_transient.name().source_ref(), &"transient");
+
+  // `function() external public cb;`, `function() public localCb;`,
+  // `function() external internal extIntCb;`, `function() internal internal intIntCb;`,
+  // `function() external[] public cbs;`
+  assert_eq!(
+    vault.items()[11]
+      .unwrap_state_variable_ref()
+      .name()
+      .source_ref(),
+    &"cb"
+  );
+  assert_eq!(
+    vault.items()[12]
+      .unwrap_state_variable_ref()
+      .visibility()
+      .expect("vis")
+      .data(),
+    &Visibility::Public
+  );
+  assert_eq!(
+    vault.items()[13]
+      .unwrap_state_variable_ref()
+      .visibility()
+      .expect("vis")
+      .data(),
+    &Visibility::Internal
+  );
+  assert_eq!(
+    vault.items()[14]
+      .unwrap_state_variable_ref()
+      .visibility()
+      .expect("vis")
+      .data(),
+    &Visibility::Internal
+  );
+  assert!(
+    vault.items()[15]
+      .unwrap_state_variable_ref()
+      .ty()
+      .is_array()
+  );
+
+  // Contextual `error` as a state variable type (`error public errVar;`).
+  assert_eq!(
+    vault.items()[16]
+      .unwrap_state_variable_ref()
+      .name()
+      .source_ref(),
+    &"errVar"
+  );
+
+  // `constructor`, `fallback`, `receive`, `function fallback()`, `function receive()`.
+  assert_eq!(
+    vault.items()[17].unwrap_function_ref().kind(),
+    FunctionKind::Constructor
+  );
+  assert_eq!(
+    vault.items()[23].unwrap_function_ref().kind(),
+    FunctionKind::Fallback
+  );
+  assert_eq!(
+    vault.items()[24].unwrap_function_ref().kind(),
+    FunctionKind::Receive
+  );
+
+  // `layout at` before `is`.
+  let layout_first = unit.items()[18].unwrap_contract_ref();
+  assert!(layout_first.storage_layout().is_some());
+  assert_eq!(layout_first.bases().len(), 2);
+
+  // Display round-trip reparses cleanly to identical printed form.
+  let printed = unit.to_string();
+  let reparsed = parse_source_unit(printed.as_str()).expect("printed source unit reparses");
+  assert_eq!(reparsed.to_string(), printed);
+
+  // Invalid `abstract interface`, unnamed legacy `function() {}`, and empty lists are rejected.
+  assert!(parse_source_unit("abstract interface I {}").is_err());
+  assert!(parse_source_unit("contract C { function() external {} }").is_err());
+  assert!(parse_source_unit("import {} from \"a.sol\";").is_err());
+  assert!(parse_source_unit("using {} for uint;").is_err());
+  assert!(parse_source_unit("pragma ;").is_err());
+
+  // Verbose recovery on top-level source units.
+  let (res, parts) = parse_source_unit_in("pragma ; contract Good {}", Global);
+  let recovered = res.expect("recovers source unit");
+  assert_eq!(recovered.items().len(), 1);
+  assert!(parts.emitter.errors().count() >= 1);
+}
+
+#[test]
+fn iterative_else_if_chain_200_parses_compares_prints_and_drops_without_recursion() {
+  const BRANCHES: usize = 200;
+  let mut src = alloc::string::String::from("{ ");
+  for i in 0..BRANCHES {
+    if i > 0 {
+      src.push_str(" else ");
+    }
+    src.push_str(&format!("if (x == {i}) y = {i};"));
+  }
+  src.push_str(" else y = 999; }");
+
+  // Strict depth limit of 8 proves the 200-branch `else if` chain is iterative, not recursive.
+  let limits = Limits::DEFAULT.with_levels(8);
+  let mut inp1 = Input::<SolFatalContext<'_, str>>::with(&src, State::solidity(), Fatal, limits);
+  let b1 = parsol::block(&mut inp1).expect("200-branch else-if chain parses within depth 8");
+  assert!(inp1.is_end().expect("eof"));
+
+  let mut inp2 = Input::<SolFatalContext<'_, str>>::with(&src, State::solidity(), Fatal, limits);
+  let b2 = parsol::block(&mut inp2).expect("second parse");
+
+  assert_eq!(b1, b2);
+  let printed = b1.to_string();
+  let dbg = format!("{b1:?}");
+  assert!(printed.len() > BRANCHES * 10);
+  assert!(dbg.len() > BRANCHES * 20);
+
+  let mut inp3 =
+    Input::<SolFatalContext<'_, str>>::with(&printed, State::solidity(), Fatal, limits);
+  let reparsed = parsol::block(&mut inp3).expect("printed 200-branch else-if chain reparses");
+  assert_eq!(reparsed.to_string(), printed);
+
+  drop(b1);
+  drop(b2);
+  drop(reparsed);
+}
+
+#[test]
+fn block_and_statement_count_one_level() {
+  // 4 nested blocks consume exactly 4 descent levels (1 per `{ ... }`, not 2).
+  let src = "{ { { { break; } } } }";
+  let mut ok_inp = Input::<SolFatalContext<'_, str>>::with(
+    src,
+    State::solidity(),
+    Fatal,
+    Limits::DEFAULT.with_levels(4),
+  );
+  assert!(parsol::block(&mut ok_inp).is_ok());
+
+  let mut deep_inp = Input::<SolFatalContext<'_, str>>::with(
+    src,
+    State::solidity(),
+    Fatal,
+    Limits::DEFAULT.with_levels(3),
+  );
+  assert!(matches!(
+    parsol::block(&mut deep_inp),
+    Err(Failure::Halt(Halt::Depth { .. }))
+  ));
+
+  // `parse_block` enforces `DEFAULT_MAX_DEPTH`.
+  let mut at_limit = alloc::string::String::new();
+  for _ in 0..DEFAULT_MAX_DEPTH {
+    at_limit.push('{');
+  }
+  for _ in 0..DEFAULT_MAX_DEPTH {
+    at_limit.push('}');
+  }
+  assert!(parse_block(at_limit.as_str()).is_ok());
+
+  let over_limit = format!("{{{at_limit}}}");
+  assert!(matches!(
+    parse_block(over_limit.as_str()),
+    Err(Failure::Halt(Halt::Depth { .. }))
+  ));
+}
+
+#[cfg(all(feature = "std", not(miri)))]
+#[test]
+fn default_max_depth_has_2x_debug_margin_on_2mib_thread() {
+  use lexsol::tk::{Answer, Emitter, KindOf, LexErrorOf, Lexer, ParserContext};
+
+  struct StackProbe {
+    min_sp: usize,
+    max_sp: usize,
+  }
+
+  impl StackProbe {
+    fn new() -> Self {
+      Self {
+        min_sp: usize::MAX,
+        max_sp: 0,
+      }
+    }
+
+    #[inline(never)]
+    fn record(&mut self) {
+      let local = 0u8;
+      let addr = core::ptr::from_ref(&local).addr();
+      if addr < self.min_sp {
+        self.min_sp = addr;
+      }
+      if addr > self.max_sp {
+        self.max_sp = addr;
+      }
+    }
+
+    fn stack_span(&self) -> usize {
+      self.max_sp.saturating_sub(self.min_sp)
+    }
+  }
+
+  impl<'inp, L, E> Emitter<'inp, L, E> for StackProbe
+  where
+    L: Lexer<'inp>,
+    E: From<LexErrorOf<'inp, L>>,
+  {
+    type Mark = ();
+
+    fn mark(&mut self) {}
+    fn rewind(&mut self, _: &L::Offset, (): ()) {}
+
+    fn error(&mut self, _: L::Span, error: E) -> Answer<E> {
+      self.record();
+      Err(error.into())
+    }
+
+    fn lexer_error(&mut self, _: L::Span, error: LexErrorOf<'inp, L>) -> Answer<E> {
+      self.record();
+      Err(E::from(error).into())
+    }
+
+    fn token(&mut self, _: KindOf<'inp, L>, _: &L::Offset, _: &L::Offset) {
+      self.record();
+    }
+  }
+
+  type ProbeCx<'inp> = ParserContext<
+    'inp,
+    lexsol::syntactic::Lexer<str>,
+    parsol::SolError<'inp, str>,
+    StackProbe,
+    (),
+    Global,
+  >;
+
+  const THREAD_STACK: usize = 2 * 1024 * 1024;
+  let handle = std::thread::Builder::new()
+    .name("parsol-depth-2mib".into())
+    .stack_size(THREAD_STACK)
+    .spawn(|| {
+      let make_blocks = |n: usize| -> alloc::string::String {
+        let mut s = alloc::string::String::with_capacity(n * 2 + 6);
+        for _ in 0..n {
+          s.push('{');
+        }
+        s.push_str("break;");
+        for _ in 0..n {
+          s.push('}');
+        }
+        s
+      };
+      let make_parens = |n: usize| -> alloc::string::String {
+        let mut s = alloc::string::String::with_capacity(n * 2 + 1);
+        for _ in 0..n {
+          s.push('(');
+        }
+        s.push('1');
+        for _ in 0..n {
+          s.push(')');
+        }
+        s
+      };
+      let make_assigns = |n: usize| -> alloc::string::String {
+        let mut s = alloc::string::String::with_capacity(n * 4 + 1);
+        for _ in 0..n {
+          s.push_str("a = ");
+        }
+        s.push('1');
+        s
+      };
+      let make_mappings = |n: usize| -> alloc::string::String {
+        let mut s = alloc::string::String::with_capacity(n * 18 + 4);
+        for _ in 0..n {
+          s.push_str("mapping(uint => ");
+        }
+        s.push_str("uint");
+        for _ in 0..n {
+          s.push(')');
+        }
+        s
+      };
+
+      let double_depth = DEFAULT_MAX_DEPTH * 2;
+      let probe_limits = Limits::DEFAULT.with_levels(double_depth + 4);
+
+      let probe_blocks = |n: usize| -> usize {
+        let s = make_blocks(n);
+        let mut inp =
+          Input::<ProbeCx<'_>>::with(&s, State::solidity(), StackProbe::new(), probe_limits);
+        parsol::block(&mut inp).expect("nested blocks");
+        inp.into_parts().emitter.stack_span()
+      };
+      let probe_parens = |n: usize| -> usize {
+        let s = make_parens(n);
+        let mut inp =
+          Input::<ProbeCx<'_>>::with(&s, State::solidity(), StackProbe::new(), probe_limits);
+        parsol::expression(&mut inp).expect("nested parens");
+        inp.into_parts().emitter.stack_span()
+      };
+      let probe_assigns = |n: usize| -> usize {
+        let s = make_assigns(n);
+        let mut inp =
+          Input::<ProbeCx<'_>>::with(&s, State::solidity(), StackProbe::new(), probe_limits);
+        parsol::expression(&mut inp).expect("nested assigns");
+        inp.into_parts().emitter.stack_span()
+      };
+      let probe_mappings = |n: usize| -> usize {
+        let s = make_mappings(n);
+        let mut inp =
+          Input::<ProbeCx<'_>>::with(&s, State::solidity(), StackProbe::new(), probe_limits);
+        parsol::type_name(&mut inp).expect("nested mappings");
+        inp.into_parts().emitter.stack_span()
+      };
+
+      // Verify BOTH `DEFAULT_MAX_DEPTH` and `2 * DEFAULT_MAX_DEPTH` succeed on a 2 MiB thread
+      // across all 4 recursive shapes, and print exact stack usage measurements.
+      let b_lo = probe_blocks(16);
+      let b_hi = probe_blocks(double_depth);
+      let p_lo = probe_parens(16);
+      let p_hi = probe_parens(double_depth);
+      let a_lo = probe_assigns(16);
+      let a_hi = probe_assigns(double_depth);
+      let m_lo = probe_mappings(16);
+      let m_hi = probe_mappings(double_depth);
+
+      let delta = double_depth - 16;
+      std::eprintln!(
+        "parsol 2 MiB debug stack measurement (DEFAULT_MAX_DEPTH={DEFAULT_MAX_DEPTH}, 2x={double_depth}):\n\
+         - blocks:   span@{double_depth}={b_hi} B (~{} B/level)\n\
+         - parens:   span@{double_depth}={p_hi} B (~{} B/level)\n\
+         - assigns:  span@{double_depth}={a_hi} B (~{} B/level)\n\
+         - mappings: span@{double_depth}={m_hi} B (~{} B/level)",
+        b_hi.saturating_sub(b_lo) / delta,
+        p_hi.saturating_sub(p_lo) / delta,
+        a_hi.saturating_sub(a_lo) / delta,
+        m_hi.saturating_sub(m_lo) / delta,
+      );
+
+      let max_span = b_hi.max(p_hi).max(a_hi).max(m_hi);
+      assert!(
+        max_span < THREAD_STACK,
+        "2x DEFAULT_MAX_DEPTH stack span {max_span} exceeded 2 MiB"
+      );
+    })
+    .expect("spawn 2 MiB thread");
+
+  handle
+    .join()
+    .expect("2 MiB depth headroom thread succeeded");
 }

@@ -20,12 +20,12 @@ use std::alloc::{Global, GlobalAlloc, System};
 
 use lexsol::tk::{Failure, Halt, Parts, Verbose, parse::parse_in, try_box_in};
 use parsol::{
-  SolVerboseContext,
+  DEFAULT_LIMITS, SolVerboseContext,
   ast::{
     ArrayTypeName, BinaryExpression, BinaryOp, Block, BreakStatement, ElementaryType,
-    ElementaryTypeKind, Expression, Identifier, NewExpression, Statement, TypeName,
+    ElementaryTypeKind, Expression, Identifier, NewExpression, SourceUnit, Statement, TypeName,
   },
-  parse_block_in,
+  parse_block_in, parse_source_unit_in,
 };
 use tokora::{SimpleSpan, span::Spanned};
 
@@ -234,6 +234,117 @@ fn recovering_solidity_and_inline_assembly_never_touch_global_heap() {
   // 1) ReservedKeyword(Var), 2) ArrayLengthExpression, 3) UnsupportedAssemblyDialect.
   let recovering = r#"{ uint256 var = 1; a.b[1:2] x; assembly "other" { let y := 1 } }"#;
   check_every_size(recovering, 3, false);
+}
+
+#[test]
+fn whole_contract_sweep_without_heap() {
+  let src = concat!(
+    "pragma solidity ^0.8.28;\n",
+    "import { Ownable } from \"./ownable.sol\";\n",
+    "type Wad is uint256;\n",
+    "using { addWad as + } for Wad global;\n",
+    "function addWad(Wad a, Wad b) pure returns (Wad) { return a; }\n",
+    "abstract contract Vault is Ownable(msg.sender) layout at 0x100 {\n",
+    "  struct Entry { uint256 amount; }\n",
+    "  enum Mode { Open, Closed }\n",
+    "  event Deposit(address indexed who, uint256 value);\n",
+    "  error Empty();\n",
+    "  uint256 public immutable cap = 100;\n",
+    "  uint256 transient lock;\n",
+    "  modifier guarded { _; }\n",
+    "  constructor(uint256 c) payable { cap = c; }\n",
+    "  function deposit(uint256 v) external payable guarded returns (bool) {\n",
+    "    if (v == 0) revert Empty();\n",
+    "    else if (v > cap) return false;\n",
+    "    assembly \"evmasm\" (\"memory-safe\") { let x := add(v, 1) mstore(0, x) }\n",
+    "    emit Deposit(msg.sender, v);\n",
+    "    return true;\n",
+    "  }\n",
+    "  receive() external payable {}\n",
+    "}\n",
+  );
+
+  let (ref_res, ref_parts) = parse_source_unit_in(src, Global);
+  let ref_unit: SourceUnit<&str, SimpleSpan, Global> =
+    ref_res.expect("reference SourceUnit parse over Global must succeed");
+  assert_eq!(ref_parts.emitter.errors().count(), 0);
+
+  let mut arena = Arena::new();
+
+  let needed = {
+    arena.reset(ARENA);
+    let lent = &*arena;
+    let ((res, parts), asked) = asks(|| {
+      let parts = Parts {
+        limits: DEFAULT_LIMITS,
+        ..Parts::new_in(Verbose::new_in(lent), lent)
+      };
+      parse_in::<InArena<'_, '_>, _>(parsol::source_unit, src, parts)
+    });
+    assert_eq!(asked, 0, "full-contract arena parse touched global heap");
+    let unit = res.expect("full-contract arena parse must succeed");
+    assert_eq!(unit, ref_unit, "arena SourceUnit must equal Global AST");
+    assert_eq!(parts.emitter.errors().count(), 0);
+    let ((), drop_asked) = asks(|| {
+      drop(unit);
+      drop(parts);
+    });
+    assert_eq!(
+      drop_asked, 0,
+      "dropping arena SourceUnit touched global heap"
+    );
+    arena.used.get()
+  };
+  assert!(needed > 0, "expected non-zero arena usage for contract");
+
+  let mut oom_stops = 0usize;
+  for size in 0..=needed {
+    if cfg!(miri) && size > 64 && size + 64 < needed && size % 256 != 0 {
+      continue;
+    }
+
+    arena.reset(size);
+    let lent = &*arena;
+    let ((res, parts), asked) = asks(|| {
+      let parts = Parts {
+        limits: DEFAULT_LIMITS,
+        ..Parts::new_in(Verbose::new_in(lent), lent)
+      };
+      parse_in::<InArena<'_, '_>, _>(parsol::source_unit, src, parts)
+    });
+    assert_eq!(
+      asked, 0,
+      "contract parse over {size}-byte arena asked global heap"
+    );
+
+    match res {
+      Ok(unit) => {
+        assert_eq!(unit, ref_unit, "SourceUnit mismatch at {size} bytes");
+        assert_eq!(parts.emitter.errors().count(), 0);
+        let ((), drop_asked) = asks(|| {
+          drop(unit);
+          drop(parts);
+        });
+        assert_eq!(drop_asked, 0, "drop at {size} bytes touched global heap");
+      }
+      Err(Failure::Halt(Halt::Memory { .. })) => {
+        oom_stops += 1;
+        let ((), drop_asked) = asks(|| drop(parts));
+        assert_eq!(
+          drop_asked, 0,
+          "dropping parts after Halt::Memory at {size} bytes touched global heap"
+        );
+      }
+      Err(other) => {
+        panic!("unexpected failure at {size}/{needed} bytes for whole contract: {other:?}");
+      }
+    }
+  }
+
+  assert!(
+    oom_stops > 0,
+    "expected at least one Halt::Memory below {needed} bytes for whole contract"
+  );
 }
 
 struct CountingWriter(usize);
