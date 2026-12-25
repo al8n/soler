@@ -10,9 +10,14 @@ use lexsol::{
   SourceText as _,
   sol::{ReservedKeyword, syntactic::TokenKind as SolKind},
   syntactic::TokenKind as CombinedKind,
-  tk::{Failure, Input, PResult, input::Tok},
+  tk::{
+    Failure, Input, PResult,
+    input::Tok,
+    problem::UnclosedOf,
+    punct::{Pair, Punct},
+  },
 };
-use tokora::SimpleSpan;
+use tokora::{SimpleSpan, error::Unclosed};
 
 use crate::{
   ast::{Identifier, IdentifierPath},
@@ -26,8 +31,32 @@ pub use types::{
   elementary_type_name, function_type_name, mapping_type_name, parameter_list, type_name,
 };
 
+pub(crate) type SolBraceOf<'inp, C> = <Tok<'inp, C> as SolToken<'inp>>::SolBrace;
 pub(crate) type SolParenOf<'inp, C> = <Tok<'inp, C> as SolToken<'inp>>::SolParen;
+pub(crate) type SolBracketOf<'inp, C> = <Tok<'inp, C> as SolToken<'inp>>::SolBracket;
 pub(crate) type SolCommaOf<'inp, C> = <Tok<'inp, C> as SolToken<'inp>>::SolComma;
+
+pub(crate) fn close_delim<'inp, C, D>(
+  inp: &mut Input<'inp, C>,
+  open: SimpleSpan,
+) -> PResult<'inp, (), C>
+where
+  C: SolContext<'inp>,
+  D: Pair<'inp, Tok<'inp, C>>,
+{
+  let close_kind = <D::Close as Punct<'inp, Tok<'inp, C>>>::kind();
+  match inp.peek()? {
+    Some(kind) if D::is_close(&kind) => {
+      inp.take();
+      Ok(())
+    }
+    None => {
+      let problem = Unclosed::of(open, D::KIND, D::name());
+      inp.problem::<UnclosedOf<'inp, C>>(open, problem)
+    }
+    Some(_) => Err(inp.unexpected(close_kind)),
+  }
+}
 
 #[inline(always)]
 pub(crate) const fn sol_kind(kind: SolKind) -> CombinedKind {
@@ -157,6 +186,18 @@ pub fn identifier<'inp, C: SolContext<'inp>>(
   }
   let text = inp.text(&span);
   Ok(Identifier::from_parts(span, text))
+}
+
+/// Parses a Solidity identifier or the `address` keyword (valid after `.` in member access).
+pub(crate) fn identifier_or_address<'inp, C: SolContext<'inp>>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, Identifier<C::Text, SimpleSpan>, C> {
+  if peek_sol(inp)? == Some(SolKind::Address) {
+    let span = inp.take();
+    let text = inp.text(&span);
+    return Ok(Identifier::from_parts(span, text));
+  }
+  identifier(inp)
 }
 
 /// Parses a dot-separated Solidity identifier path (`A`, `A.B.C`).
