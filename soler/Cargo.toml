@@ -15,6 +15,42 @@ std = []
 
 [dependencies]
 
+[dev-dependencies]
+lexsol = { workspace = true, features = ["std", "solidity", "yul", "evm"] }
+paryul = { workspace = true, features = ["std", "evm", "solidity"] }
+parsol = { workspace = true, features = ["std", "evm"] }
+solang-parser = "=0.3.5"
+solar-parse = "=0.3.1"
+solar-ast = "=0.3.1"
+solar-interface = "=0.3.1"
+
+[lib]
+bench = false
+
+[[bench]]
+name = "comparative_count"
+path = "benches/comparative/count.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "comparative_memory"
+path = "benches/comparative/memory.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "peak_alloc"
+path = "benches/solo/peak_alloc.rs"
+harness = false
+required-features = ["std"]
+
+[[bench]]
+name = "wall_clock"
+path = "benches/solo/wall_clock.rs"
+harness = false
+required-features = ["std"]
+
 [lints]
 workspace = true
 

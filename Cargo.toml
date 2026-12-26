@@ -36,6 +36,7 @@ rowan_0_17 = { package = "rowan", version = "0.17", default-features = false }
 
 lexsol = { path = "lexsol", default-features = false }
 paryul = { path = "paryul", default-features = false }
+parsol = { path = "parsol", default-features = false }
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
