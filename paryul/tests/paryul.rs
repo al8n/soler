@@ -297,7 +297,6 @@ fn switch_and_delimiter_error_diagnostics() {
 }
 
 #[test]
-#[ignore = "next pin: tokora reports trailing separator before unclosed delimiter"]
 fn trailing_comma_before_eof_reports_trailing_separator_first() {
   let err = parse_expression("f(1,").unwrap_err();
   assert!(matches!(
@@ -315,7 +314,6 @@ fn trailing_comma_before_eof_reports_trailing_separator_first() {
 }
 
 #[test]
-#[ignore = "next pin: tokora reports missing separator before element diagnostic"]
 fn missing_comma_before_invalid_param_reports_missing_separator_first() {
   let (res, parts) = parse_block_in("{ function f(a if) {} }", std::alloc::Global);
   assert!(res.is_ok());

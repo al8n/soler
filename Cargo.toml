@@ -16,7 +16,7 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 paste = "1"
-tokora = { git = "https://github.com/al8n/tokora", rev = "d7a2c264a98757bd59067b52ba627e44992fcc26", default-features = false }
+tokora = { git = "https://github.com/al8n/tokora", rev = "51cbb24c64928c4762eb73d01ed92d931aa16f12", default-features = false }
 thiserror = { version = "2", default-features = false }
 derive_more = { version = "2", default-features = false, features = [
   "as_ref",
