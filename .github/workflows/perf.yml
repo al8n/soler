@@ -1,0 +1,203 @@
+name: perf
+
+# Same-run A/B performance regression lane for `al8n/soler`.
+#
+# Three instruments over one two-size (`hi == 2 * lo`) corpus in `soler/benches/solo/perf/mod.rs`:
+#   - peak allocation (`peak_alloc`, exact peak live bytes);
+#   - instruction counts (`wall_clock --only` under Valgrind callgrind on x86-64 and ARM64);
+#   - wall clock (`wall_clock`, interleaved rounds on x86-64).
+#
+# All jobs start advisory (`continue-on-error: true`). Promotion criteria:
+#   - `alloc`: 10 consecutive trunk `--self` runs reading `+0.000%` on every workload.
+#   - `icount` (per image): 10 consecutive trunk `--self` runs reading `+0.000%` with zero
+#     `NOT MEASURED`, plus a commit-replay drift sample staying under `+1%`.
+#   - `wall`: worst `--self` reading across 10 trunk runs under half of `PERF_WALL_THRESHOLD`.
+#
+# Scoped performance acceptances (`Perf-accept: [icount/]<workload> +<pct>% <reason>`) live in the
+# PR body (never in commit trailers) and reach `ci/perf/run.sh` via `PERF_ACCEPT_TEXT`.
+on:
+  push:
+    branches:
+      - main
+      - parsol
+    paths-ignore:
+      - 'README'
+      - 'COPYRIGHT'
+      - 'LICENSE-*'
+      - '**.md'
+      - '**.txt'
+  pull_request:
+    paths-ignore:
+      - 'README'
+      - 'COPYRIGHT'
+      - 'LICENSE-*'
+      - '**.md'
+      - '**.txt'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: >-
+          Compare the dispatched ref against this revision itself: a hash, a tag, or a branch.
+          Leave empty to run the `--self` calibration.
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/parsol') && github.sha || '' }}${{ inputs.base && format('-against-{0}', inputs.base) || '' }}
+  cancel-in-progress: ${{ !(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/parsol') }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # `-Dwarnings` is omitted because the base side compiles the merge-base tree.
+  RUSTFLAGS: -C debuginfo=0
+
+jobs:
+  perf:
+    name: perf
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Cache cargo registry and both sides' target directories
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/soler-perf/target-head
+            ${{ runner.temp }}/soler-perf/target-base
+          key: ${{ runner.os }}-${{ runner.arch }}-perf-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-perf-
+      - name: ci/perf/run.sh origin/${{ github.base_ref }}
+        env:
+          PERF_ACCEPT_TEXT: ${{ github.event.pull_request.body }}
+        run: ci/perf/run.sh "origin/${{ github.base_ref }}"
+
+  perf-floor:
+    name: perf-floor
+    if: >-
+      github.event_name != 'pull_request'
+      && !(github.event_name == 'workflow_dispatch' && inputs.base != '')
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Cache cargo registry and both sides' target directories
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/soler-perf/target-head
+            ${{ runner.temp }}/soler-perf/target-base
+          key: ${{ runner.os }}-${{ runner.arch }}-perf-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-perf-
+      - name: ci/perf/run.sh --self
+        env:
+          PERF_ROUNDS: 6
+        run: ci/perf/run.sh --self
+
+  perf-against:
+    name: perf-against
+    if: github.event_name == 'workflow_dispatch' && inputs.base != ''
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Cache cargo registry and both sides' target directories
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/soler-perf/target-head
+            ${{ runner.temp }}/soler-perf/target-base
+          key: ${{ runner.os }}-${{ runner.arch }}-perf-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-perf-
+      - name: ci/perf/run.sh --against "$PERF_BASE"
+        env:
+          PERF_BASE: ${{ inputs.base }}
+        run: ci/perf/run.sh --against "$PERF_BASE"
+
+  icount:
+    name: instruction counts (${{ matrix.image }})
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu-26.04
+          - ubuntu-26.04-arm
+    runs-on: ${{ matrix.image }}
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      PERF_ONLY: icount
+      PERF_RUNNER_IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Self-test compare.py, icount.py, and comparative.py before building
+        run: bash ci/perf/compare_selftest.sh
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Install valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends valgrind
+          valgrind --version
+      - name: Cache cargo registry and both sides' target directories
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/soler-perf/target-head
+            ${{ runner.temp }}/soler-perf/target-base
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.image }}-perf-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-${{ matrix.image }}-perf-
+      - name: ci/perf/run.sh origin/${{ github.base_ref }}, counts only
+        if: github.event_name == 'pull_request'
+        env:
+          PERF_ACCEPT_TEXT: ${{ github.event.pull_request.body }}
+        run: ci/perf/run.sh "origin/${{ github.base_ref }}"
+      - name: ci/perf/run.sh --self, counts only
+        if: >-
+          github.event_name != 'pull_request'
+          && !(github.event_name == 'workflow_dispatch' && inputs.base != '')
+        run: ci/perf/run.sh --self
+      - name: ci/perf/run.sh --against "$PERF_BASE", counts only
+        if: github.event_name == 'workflow_dispatch' && inputs.base != ''
+        env:
+          PERF_BASE: ${{ inputs.base }}
+        run: ci/perf/run.sh --against "$PERF_BASE"
+      - name: Upload instruction-count readings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: icount-readings-${{ matrix.image }}
+          path: ${{ runner.temp }}/soler-perf/icount/*.json
+          if-no-files-found: warn
