@@ -17,7 +17,7 @@ extern crate std;
 
 /// Re-export of `tokora`'s input layer so the workspace names it in one place.
 #[doc(hidden)]
-pub use tokora::next as tk;
+pub use tokora as tk;
 
 pub use state::{EvmVersion, Language, State};
 pub use text::{CharUnit, SourceText};
